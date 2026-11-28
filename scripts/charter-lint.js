@@ -539,11 +539,51 @@ function summarize(results) {
   };
 }
 
+/**
+ * 已知宿主人类名单：从既有治理记录派生，不另开一套体系。
+ *   ① specs/approvals.json 里 approver_type=host_human 的 who（历史已批准的人）
+ *   ② specs/human-approvers.json 的 names（人工维护的补充名单）
+ * 两者皆无 → 返回空集（bootstrap）
+ */
+function knownHumans() {
+  const set = new Set();
+  const apr = readJson('specs/approvals.json');
+  for (const a of (apr && apr.approvals) || []) {
+    if (a && a.approver_type === 'host_human' && a.who) set.add(String(a.who).trim());
+  }
+  const extra = readJson('specs/human-approvers.json');
+  for (const n of (extra && extra.names) || []) if (n) set.add(String(n).trim());
+  return set;
+}
+
 /** 人类明示才允许写锚（14.12② / 14.15） */
 function seal(human) {
-  if (!human) {
+  if (!human || !String(human).trim()) {
     console.error('❌ 拒绝：--seal 必须带 --human <名字>。按 14.12②，C1/C2 的锚定只能由人类明示，不接受沉默或默认同意。');
     return 2;
+  }
+  const name = String(human).trim();
+  // [2026-11-28 修 · 评审 P1：seal 的 --human 原为任意字符串自报] 先堵格式（控制字符/换行/超长）
+  if (!/^[\p{L}\p{N}·\-_ .]{1,32}$/u.test(name)) {
+    console.error(`❌ 拒绝：--human "${name}" 不是合法人名（1–32 字符，仅字母/汉字/数字/空格/·/-/_/.）。`);
+    return 2;
+  }
+  // 再堵「任意名字即可封锚」：必须命中已知宿主人类名单。
+  // 诚实声明：这只是「声明的名字在名单内」，**不是密码学验签**——本地 CLI 证明不了「敲命令的是谁」。
+  // 不把它说成身份验证，也不因此假装缺口已闭合。
+  const humans = knownHumans();
+  let attestation;
+  if (humans.size === 0) {
+    attestation = 'unverified_bootstrap';
+    console.warn('⚠️ 无已知宿主人类名单（approvals.json 无 host_human 记录，且无 specs/human-approvers.json）。');
+    console.warn('   本次按 bootstrap 放行，但 anchors.json 会标记 sealed_by_attestation=unverified_bootstrap。');
+  } else if (!humans.has(name)) {
+    console.error(`❌ 拒绝：--human "${name}" 不在已知宿主人类名单内（当前可用：${[...humans].join('、')}）。`);
+    console.error('   按 14.10「证据不可自证」，seal 不接受任意自报名字。');
+    console.error('   如确需新增宿主人类，先将其加入 specs/human-approvers.json 并走评审，再 seal。');
+    return 2;
+  } else {
+    attestation = 'declared_matches_approvals';
   }
   const spec = readJson('specs/protected-segments.json');
   if (!spec) { console.error('❌ 无 protected-segments.json，先建清单再锚定'); return 2; }
@@ -564,7 +604,9 @@ function seal(human) {
     _comment: '指纹锚（宪章 14.1 / 14.14）。只能由人类明示 --seal 生成；自动程序不得改写。',
     schema_version: 1,
     sealed_at: new Date().toISOString(),
-    sealed_by: human,
+    sealed_by: name,
+    sealed_by_attestation: attestation,
+    sealed_by_attestation_note: '未做密码学验签：本字段只证明「声明的名字在已知人类名单内」，不证明「执行命令的确实是那个人」',
     files,
     segments,
     ...(c3 ? { schemas: { c3: { version: c3.schema_version, fields: c3.fields || [] } } } : {}),
@@ -572,7 +614,8 @@ function seal(human) {
   };
   fs.mkdirSync(SPECS, { recursive: true });
   fs.writeFileSync(ANCHORS, JSON.stringify(out, null, 2) + '\n');
-  console.log(`✅ 已锚定 ${Object.keys(files).length} 个文件 / ${Object.keys(segments).length} 个段落（授权人：${human}）`);
+  console.log(`✅ 已锚定 ${Object.keys(files).length} 个文件 / ${Object.keys(segments).length} 个段落（授权人：${name}）`);
+  console.log(`   凭据等级：${attestation}`);
   console.log(`   锚文件：specs/anchors.json`);
   return 0;
 }

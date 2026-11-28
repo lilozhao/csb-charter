@@ -293,6 +293,27 @@ test('--seal 无 --human → 拒绝并 exit 2（14.12② 的可执行证据）',
   assert.match(r.stderr, /接受沉默或默认同意/);
 });
 
+test('[2026-11-28 回归] --seal 任意自报名字不再放行（14.10 证据不可自证）', () => {
+  // 事故：原实现只判 `!human`，--human 路人甲 就能写锚
+  const r = spawnSync('node', [path.join(REPO, 'scripts', 'charter-lint.js'), '--seal', '--human', '路人甲'], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /不在已知宿主人类名单内/);
+});
+
+test('[2026-11-28 回归] --seal 空白人名/非法字符拒绝', () => {
+  const blank = spawnSync('node', [path.join(REPO, 'scripts', 'charter-lint.js'), '--seal', '--human', '   '], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  assert.strictEqual(blank.status, 2);
+  const bad = spawnSync('node', [path.join(REPO, 'scripts', 'charter-lint.js'), '--seal', '--human', "一澜'; DROP"], {
+    encoding: 'utf8', timeout: 20000,
+  });
+  assert.strictEqual(bad.status, 2);
+  assert.match(bad.stderr, /不是合法人名/);
+});
+
 // ── 全量跑：本仓当前状态 ────────────────────────────────────
 
 test('全量跑：无 FAIL（UNDECIDED 允许），且每项都声明了「怎么变可判」', () => {
