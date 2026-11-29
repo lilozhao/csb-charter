@@ -710,9 +710,7 @@ function recordLedger({ anchor, digest, sum, command }) {
 function record(argv) {
   const anchorIdx = argv.indexOf('--anchor');
   const anchorRef = anchorIdx >= 0 && argv[anchorIdx + 1] ? argv[anchorIdx + 1] : null;
-  const command = 'node scripts/charter-lint.js ' + argv
-    .map((a, i) => (a === '--anchor' || i === anchorIdx + 1 ? '<外部锚>' : a))
-    .join(' ');
+  const command = `node scripts/charter-lint.js --record --anchor <外部锚>`;
 
   // ① 先跑一遍实质判据，算出这次核验的摘要
   const results = CHECKS.map(([, fn]) => fn());
