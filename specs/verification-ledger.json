@@ -3,15 +3,21 @@
   "schema_version": 1,
   "clause": "14.13",
   "cadence_days": 7,
-  "last_success_at": "2026-11-02T12:50:13.109Z",
+  "last_success_at": "2026-11-28T16:23:07+08:00",
   "last_run": {
-    "at": "2026-11-02T12:50:13.109Z",
+    "at": "2026-11-28T16:23:07+08:00",
     "verdict": "PASS",
     "pass": 13,
     "fail": 0,
     "undecided": 0,
-    "command": "node scripts/charter-lint.js",
-    "note": "证据覆盖补登后重锚 + 重录载入指纹；13/13"
+    "substantive_verdict": "PASS",
+    "command": "node scripts/charter-lint.js--record  <sha-or-id> git:2a077102cee56977f2a699a336769c7ab921ad5d",
+    "digest": "charter-verify:11a9735da30bf61e0336f63d508547fa307a6074d05e2286a9ba4aa438480f78",
+    "anchor": {
+      "type": "git",
+      "ref": "git:2a077102cee56977f2a699a336769c7ab921ad5d",
+      "detail": "远端分支：gitee/master"
+    }
   },
   "history": [
     {
@@ -41,6 +47,36 @@
       "pass": 13,
       "fail": 0,
       "undecided": 0
+    },
+    {
+      "at": "2026-11-28T16:23:07+08:00",
+      "verdict": "PASS",
+      "pass": 13,
+      "fail": 0,
+      "undecided": 0,
+      "substantive_verdict": "PASS",
+      "command": "node scripts/charter-lint.js--record  <sha-or-id> git:2a077102cee56977f2a699a336769c7ab921ad5d",
+      "digest": "charter-verify:11a9735da30bf61e0336f63d508547fa307a6074d05e2286a9ba4aa438480f78",
+      "anchor": {
+        "type": "git",
+        "ref": "git:2a077102cee56977f2a699a336769c7ab921ad5d",
+        "detail": "远端分支：gitee/master"
+      }
     }
-  ]
+  ],
+  "last_success": {
+    "at": "2026-11-28T16:23:07+08:00",
+    "verdict": "PASS",
+    "pass": 13,
+    "fail": 0,
+    "undecided": 0,
+    "substantive_verdict": "PASS",
+    "command": "node scripts/charter-lint.js--record  <sha-or-id> git:2a077102cee56977f2a699a336769c7ab921ad5d",
+    "digest": "charter-verify:11a9735da30bf61e0336f63d508547fa307a6074d05e2286a9ba4aa438480f78",
+    "anchor": {
+      "type": "git",
+      "ref": "git:2a077102cee56977f2a699a336769c7ab921ad5d",
+      "detail": "远端分支：gitee/master"
+    }
+  }
 }

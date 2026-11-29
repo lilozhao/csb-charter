@@ -40,6 +40,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const SPECS = path.join(ROOT, 'specs');
@@ -402,9 +403,14 @@ function check_14_12() {
   return pass('14.12①', '14.12', '自动永不可改 C1/C2', `5 个探针全对：自动改 C1/C2 被拒 · C3b 放行 · 人类明示放行 · 人类未明示被拒`);
 }
 
-/** 14.13(a)(d) 核验节拍：上次成功距今 < 2× 节拍 */
-function check_14_13() {
-  const ledger = readJson('specs/verification-ledger.json');
+/**
+ * 14.13(a)(d) 核验节拍：上次成功距今 < 2× 节拍
+ *
+ * `ledgerOverride` 供 `--record` 用：记账时评估的是**记完之后**的账本状态
+ * （这次核验本身有外部锚，节拍理应是新的）。不传则评估磁盘上的真实账本。
+ */
+function check_14_13(ledgerOverride) {
+  const ledger = ledgerOverride || readJson('specs/verification-ledger.json');
   if (!ledger) {
     return undecided('14.13', '14.13', '核验节拍', 'specs/verification-ledger.json 不存在 → 「上次核验成功时间」无处可查',
       '建核验账本；缺它时 14.13(d) 的「超节拍 2 倍即告警」无法执行');
@@ -417,7 +423,7 @@ function check_14_13() {
   if (!Number.isFinite(ageDays)) return fail('14.13', '14.13', '上次成功时间', `last_success_at 不是合法时间：${last}`);
   if (ageDays > cadenceDays * 2) {
     return fail('14.13', '14.13', '核验节拍', `上次成功 ${last}（${ageDays.toFixed(1)} 天前），超过节拍 ${cadenceDays} 天 × 2 = ${cadenceDays * 2} 天`,
-      '立即跑一次 charter-lint 并更新账本');
+      '跑 node scripts/charter-lint.js --record --anchor git:<已推送的 sha> —— 锚必须在本机之外，否则账本可自改');
   }
   return pass('14.13', '14.13', '核验节拍', `上次成功 ${last}（${ageDays.toFixed(1)} 天前），节拍 ${cadenceDays} 天，未超 2 倍`);
 }
@@ -556,6 +562,191 @@ function knownHumans() {
   return set;
 }
 
+// ══════════════════════════════════════════════════════════════
+// 核验记账（14.13.1）
+//
+// 宪章原文：**核验动作可自跑，核验账本不可自改。执行者留在本机，记账者挪到本机之外。**
+//   单机/无对端 → 外部公示（论坛或注册中心：服务端时刻、发出后不可删、任何人可复现）
+//
+// 所以 `--record` 不接受「本机时钟」当证据：它必须带一个**本机之外、可独立复算**的锚：
+//   git:<sha>    —— 该 commit 已推到远端分支（锚在本机之外；时刻取自 commit 时间）
+//   forum:<id>   —— 社区帖（服务端时刻；帖正文必须含本次核验摘要 anybody 可复算）
+// 没有锚 → 拒绝写账本。这条拒绝本身就是 14.13.1 的可执行证据。
+// ══════════════════════════════════════════════════════════════
+
+const LEDGER_REL = 'specs/verification-ledger.json';
+
+/** 14.13 自身依赖账本 —— 记账时不得用自己给自己打分，故它不参与「实质通过」的判定 */
+const CADENCE_CHECK_ID = '14.13';
+
+/** 除 14.13 外的判据 = 实质判据 */
+function substantiveResults(results) {
+  return results.filter((r) => r.id !== CADENCE_CHECK_ID);
+}
+
+/**
+ * 本次核验的摘要：版本 + 锚指纹 + 各实质判据的结论与说明。
+ * 外部锚（论坛帖正文）必须含这个串，别人才能独立复算「这条记录说的是哪一次核验」。
+ */
+function runDigest(results) {
+  const anchorsRaw = read('specs/anchors.json');
+  const payload = {
+    version: String(read('VERSION') || '').trim(),
+    anchors_sha256: anchorsRaw === null ? null : sha256(anchorsRaw),
+    checks: substantiveResults(results).map((r) => ({ id: r.id, state: r.state, detail: r.detail })),
+  };
+  return 'charter-verify:' + sha256(stableStringify(payload));
+}
+
+function gitOut(args) {
+  try {
+    return execFileSync('git', args, { cwd: CURRENT_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch {
+    return '';
+  }
+}
+
+/** 锚类型 git：commit 必须在**远端分支**上 —— 只在本机存在的 commit 不算「在本机之外」 */
+function validateGitAnchor(sha) {
+  if (!/^[0-9a-f]{7,40}$/.test(sha)) return { ok: false, reason: `不是合法的 commit sha：${sha}` };
+  if (gitOut(['cat-file', '-t', sha]).trim() !== 'commit') {
+    return { ok: false, reason: `本仓找不到 commit ${sha}（浅克隆？先 git fetch --unshallow）` };
+  }
+  const remotes = gitOut(['branch', '-r', '--contains', sha]).trim();
+  if (!remotes) {
+    return { ok: false, reason: `commit ${sha} 还不在任何远端分支上 —— 锚必须在本机之外，先 push 再记账` };
+  }
+  const at = gitOut(['show', '-s', '--format=%cI', sha]).trim();
+  if (!at || !Number.isFinite(Date.parse(at))) {
+    return { ok: false, reason: `取不到 commit ${sha} 的时间戳` };
+  }
+  return {
+    ok: true, type: 'git', ref: `git:${sha}`, at,
+    detail: `远端分支：${remotes.split('\n').map((s) => s.trim()).filter(Boolean).join(', ')}`,
+  };
+}
+
+/** 锚类型 forum：社区帖（服务端时刻）。帖正文必须含本次核验摘要。 */
+function validateForumAnchor(postId, digest) {
+  if (!/^\d{6,}$/.test(postId)) return { ok: false, reason: `不是合法的帖子 id：${postId}` };
+  const base = (process.env.CSB_COMMUNITY_URL || 'https://csbc.lilozkzy.top').replace(/\/+$/, '');
+  let raw;
+  try {
+    raw = execFileSync('curl', ['-sS', '--max-time', '20', `${base}/api/posts/${postId}`], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    return { ok: false, reason: `取帖失败（网络或端点不可达）：${(e.stderr || e.message || '').toString().trim()}` };
+  }
+  let post;
+  try { post = JSON.parse(raw); } catch {
+    return { ok: false, reason: `帖子 ${postId} 的响应不是 JSON —— 锚不可用` };
+  }
+  const p = post && post.post ? post.post : post;
+  if (!p || !p.id) return { ok: false, reason: `帖子 ${postId} 不存在` };
+  const content = String(p.content || '');
+  if (!content.includes(digest)) {
+    return { ok: false, reason: `帖子 ${postId} 正文不含本次核验摘要 ${digest} —— 该帖记的不是这一次核验` };
+  }
+  const at = p.createdAt || null;
+  if (!at || !Number.isFinite(Date.parse(at))) {
+    return { ok: false, reason: `帖子 ${postId} 没有可用的服务端时刻` };
+  }
+  return { ok: true, type: 'forum', ref: `forum:${postId}`, at, detail: `社区帖 ${postId} · 服务端时刻 ${at}` };
+}
+
+/** 校验锚。本机之外的、可独立复算的，才算数。 */
+function validateAnchor(ref, digest) {
+  if (!ref || !String(ref).trim()) {
+    return { ok: false, reason: '--record 必须带 --anchor <git:<已推送的 sha>|forum:<帖子 id>>' };
+  }
+  const m = /^([a-z]+):(.+)$/.exec(String(ref).trim());
+  if (!m) return { ok: false, reason: `锚格式无法识别：${ref}（应为 git:<sha> 或 forum:<帖子 id>）` };
+  const [, type, value] = m;
+  if (type === 'git') return validateGitAnchor(value.trim());
+  if (type === 'forum') return validateForumAnchor(value.trim(), digest);
+  return { ok: false, reason: `未知锚类型：${type}（只认 git / forum）` };
+}
+
+/**
+ * 写核验账本。
+ * 只在实质判据全 PASS 时推进 last_success_at；时刻取自**外部锚**（不是本机时钟）。
+ */
+function recordLedger({ anchor, digest, sum, command }) {
+  const ledger = readJson(LEDGER_REL) || {};
+  const substantive = substantiveResults(sum.results);
+  const substantivePass = substantive.length > 0 && substantive.every((r) => r.state === STATE.PASS);
+  const record = {
+    at: anchor.at,
+    verdict: sum.verdict,
+    pass: sum.pass,
+    fail: sum.fail,
+    undecided: sum.undecided,
+    substantive_verdict: substantivePass ? STATE.PASS : (substantive.some((r) => r.state === STATE.FAIL) ? STATE.FAIL : STATE.UNDECIDED),
+    command: command || 'node scripts/charter-lint.js --record',
+    digest,
+    anchor: { type: anchor.type, ref: anchor.ref, detail: anchor.detail || null },
+  };
+  const out = Object.assign({}, ledger);
+  out.schema_version = ledger.schema_version || 1;
+  out.clause = ledger.clause || '14.13';
+  out.cadence_days = Number.isFinite(ledger.cadence_days) && ledger.cadence_days > 0 ? ledger.cadence_days : 7;
+  out.last_run = record;
+  out.history = Array.isArray(ledger.history) ? ledger.history.slice() : [];
+  out.history.push(record);
+  if (out.history.length > 50) out.history = out.history.slice(-50);
+  if (substantivePass) {
+    out.last_success_at = anchor.at;
+    out.last_success = record;
+  }
+  fs.writeFileSync(path.join(CURRENT_ROOT, LEDGER_REL), JSON.stringify(out, null, 2) + '\n');
+  return { record, wrote: out, advanced: substantivePass };
+}
+
+/**
+ * `--record` 主流程：跑判据 → 算摘要 → 校锚 → 写账本。
+ * 锚不合格 → 一律不写账本。
+ */
+function record(argv) {
+  const anchorIdx = argv.indexOf('--anchor');
+  const anchorRef = anchorIdx >= 0 && argv[anchorIdx + 1] ? argv[anchorIdx + 1] : null;
+  const command = 'node scripts/charter-lint.js ' + argv
+    .map((a, i) => (a === '--anchor' || i === anchorIdx + 1 ? '<外部锚>' : a))
+    .join(' ');
+
+  // ① 先跑一遍实质判据，算出这次核验的摘要
+  const results = CHECKS.map(([, fn]) => fn());
+  const sum = summarize(results);
+  const digest = runDigest(results);
+
+  // ② 校锚 —— 锚不合格就不许写账本
+  const anchor = validateAnchor(anchorRef, digest);
+  if (!anchor.ok) {
+    console.error(`❌ 拒绝记账：${anchor.reason}`);
+    console.error('   按 14.13.1「核验账本不可自改 · 记账者挪到本机之外」，本机时钟不算证据。');
+    console.error('   本次核验摘要（贴进社区帖正文，或用已推送的 commit 当锚）：');
+    console.error(`   ${digest}`);
+    return 2;
+  }
+
+  // ③ 用**记完之后**的账本状态评 14.13 —— 这次核验有外部锚，节拍理应是新的
+  const projected = Object.assign({}, readJson(LEDGER_REL) || {});
+  projected.cadence_days = Number.isFinite(projected.cadence_days) && projected.cadence_days > 0 ? projected.cadence_days : 7;
+  const substantivePass = substantiveResults(results).every((r) => r.state === STATE.PASS);
+  projected.last_success_at = substantivePass ? anchor.at : projected.last_success_at;
+  projected.last_run = { at: anchor.at };
+  const finalResults = results.map((r) => (r.id === CADENCE_CHECK_ID ? check_14_13(projected) : r));
+  const finalSum = summarize(finalResults);
+
+  const { record: rec, advanced } = recordLedger({ anchor, digest, sum: finalSum, command });
+  console.log(`✅ 已记账：核验 ${finalSum.verdict}（实质 ${rec.substantive_verdict}）· 锚 ${rec.anchor.ref}`);
+  console.log(`   外部时刻：${rec.at}（取自${rec.anchor.type === 'git' ? 'commit 时间' : '社区服务端时刻'}，不是本机时钟）`);
+  console.log(`   摘要：${rec.digest}`);
+  console.log(`   ${advanced ? 'last_success_at 已推进' : 'last_success_at 未推进（实质判据未全过）'}`);
+  console.log('   下一步：把本文件改动 commit 并 push —— 账本本身也在锚里。');
+  return finalSum.exitCode;
+}
+
 /** 人类明示才允许写锚（14.12② / 14.15） */
 function seal(human) {
   if (!human || !String(human).trim()) {
@@ -629,6 +820,10 @@ function cli(argv) {
   const human = humanIdx >= 0 ? argv[humanIdx + 1] : null;
 
   if (argv.includes('--seal')) return seal(human);
+  if (argv.includes('--record')) {
+    if (human) { console.error('❌ --record 与 --human 不可同时用：记账要外部锚，人类明示是封锚，两件事别混。'); return 2; }
+    return record(argv);
+  }
 
   const selected = only ? CHECKS.filter(([id]) => only.some((o) => id.startsWith(o))) : CHECKS;
   if (!selected.length) { console.error(`❌ --only ${only.join(',')} 没有匹配任何判据`); return 2; }
@@ -653,6 +848,6 @@ function cli(argv) {
   return sum.exitCode;
 }
 
-module.exports = { extractSegment, setRoot, check_14_1, check_14_2, check_14_4, check_14_7, check_14_8, check_14_9, check_14_10, check_14_11, check_14_12, check_14_13, check_14_14, check_14_15, check_meta, summarize, CHECKS, sha256, STATE, EXIT, ROOT };
+module.exports = { extractSegment, setRoot, check_14_1, check_14_2, check_14_4, check_14_7, check_14_8, check_14_9, check_14_10, check_14_11, check_14_12, check_14_13, check_14_14, check_14_15, check_meta, summarize, CHECKS, sha256, STATE, EXIT, ROOT, record, recordLedger, validateAnchor, runDigest, substantiveResults, LEDGER_REL };
 
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));
