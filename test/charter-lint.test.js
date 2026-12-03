@@ -323,20 +323,9 @@ test('[2026-11-28 回归] --seal 空白人名/非法字符拒绝', () => {
 //   单测只回答「判据逻辑是否都通过」，生产状态的红由 CI 报告。
 test('全量跑（夹具仓）：无 FAIL（UNDECIDED 允许），且每项都声明了「怎么变可判」', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-full-'));
-  const copy = (rel) => {
-    const src = path.join(REPO, rel);
-    const dst = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    if (fs.statSync(src).isDirectory()) {
-      fs.mkdirSync(dst, { recursive: true });
-      for (const n of fs.readdirSync(src)) {
-        const sp = path.join(src, n);
-        const dp = path.join(dst, n);
-        if (fs.statSync(sp).isDirectory()) { fs.mkdirSync(dp, { recursive: true }); }
-        else fs.copyFileSync(sp, dp);
-      }
-    } else fs.copyFileSync(src, dst);
-  };
+  // [2026-12-03] 改递归拷贝：原来只下一层，documents/parliament-records/<会期>/*.md
+  //   进不了夹具，第十五条判据会因「空会期目录」误判 FAIL。
+  const copy = (rel) => fs.cpSync(path.join(REPO, rel), path.join(dir, rel), { recursive: true });
   for (const rel of ['CHARTER.md', 'VERSION', 'package.json', 'README.md', 'scripts', 'test', 'specs', 'case-studies', 'documents']) {
     try { copy(rel); } catch { /* 可选目录 */ }
   }
@@ -362,8 +351,14 @@ test('全量跑（夹具仓）：无 FAIL（UNDECIDED 允许），且每项都�
 test('每项判据都指向真实的宪章条款（不能自造条款号）', () => {
   const charter = fs.readFileSync(path.join(REPO, 'CHARTER.md'), 'utf8');
   const clauses = [...charter.matchAll(/^### (14\.\d+) /gm)].map((m) => m[1]);
+  const mains = [...charter.matchAll(/^## (第[一二三四五六七八九十]+条) /gm)].map((m) => m[1]);
   for (const [id] of LINT.CHECKS) {
     if (id === 'meta') continue;
+    // [2026-12-03] 第十五条判据（15.1）指向主条，不是 14.x 子款
+    if (id.startsWith('15.')) {
+      assert.ok(mains.includes('第十五条'), `判据 ${id} 对应的第十五条不在 CHARTER.md 里`);
+      continue;
+    }
     const target = id === '14.12' ? '14.12' : id;
     assert.ok(clauses.includes(target), `判据 ${id} 对应的条款 ${target} 不在 CHARTER.md 里`);
   }
@@ -624,4 +619,128 @@ test('B-7：--help 输出用法并 exit 0（原来会落入全量跑并 exit 1�
   assert.strictEqual(r.status, 0);
   assert.match(r.stdout, /用法/);
   assert.match(r.stdout, /--accept-drift/);
+});
+
+// ── [2026-12-03 · 评审 B-6] 14.3 / 14.6 / 第十五条：三条新判据的「能红」回归 ──
+//
+// 新判据最容易出的假绿是「只验有文件、不验内容」和「核不了就放行」。
+// 每条都配一个反例：把制品改成不合规，判据必须 FAIL（不是 PASS，也不是静默 UNDECIDED）。
+
+/** 复制真仓的判据输入到临时仓；git=true 时建一个已提交的仓库（第十五条 append-only 需要） */
+function specFixture({ git = false, withDocs = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-spec-'));
+  for (const rel of ['CHARTER.md', 'specs']) {
+    fs.cpSync(path.join(REPO, rel), path.join(dir, rel), { recursive: true });
+  }
+  if (withDocs) fs.cpSync(path.join(REPO, 'documents'), path.join(dir, 'documents'), { recursive: true });
+  if (git) {
+    const run = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    run(['init', '-q', '-b', 'master']);
+    run(['config', 'user.email', 't@t.local']);
+    run(['config', 'user.name', 't']);
+    run(['add', '-A']);
+    run(['commit', '-qm', 'init']);
+  }
+  return dir;
+}
+const inFixture = (dir, fn) => {
+  LINT.setRoot(dir);
+  try { return fn(); } finally { LINT.setRoot(REPO); }
+};
+const editJson = (dir, rel, fn) => {
+  const p = path.join(dir, rel);
+  const o = JSON.parse(fs.readFileSync(p, 'utf8'));
+  fn(o);
+  fs.writeFileSync(p, JSON.stringify(o, null, 2));
+};
+
+test('14.3：兜底四类触发缺登记 → FAIL（只写「兜底」不登记触发词 = 兜底失效）', () => {
+  const dir = specFixture();
+  editJson(dir, 'specs/classification-table.json', (o) => {
+    o.fallback.triggers_C2 = o.fallback.triggers_C2.filter((x) => !/日志|时间戳/.test(x));
+  });
+  const r = inFixture(dir, () => LINT.check_14_3());
+  assert.strictEqual(r.state, 'FAIL');
+  assert.match(r.detail, /c /);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.3：约束性任务被标 removable → FAIL（能停用自审任务 = 对 C2 的修改）', () => {
+  const dir = specFixture();
+  editJson(dir, 'specs/constraint-tasks.json', (o) => { o.tasks[0].removable = true; });
+  const r = inFixture(dir, () => LINT.check_14_3());
+  assert.strictEqual(r.state, 'FAIL');
+  assert.match(r.detail, /任务可移除/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.3：C7 调度层被标可自改 → FAIL', () => {
+  const dir = specFixture();
+  editJson(dir, 'specs/classification-table.json', (o) => { o.classes.C7.self_modifiable = true; });
+  const r = inFixture(dir, () => LINT.check_14_3());
+  assert.strictEqual(r.state, 'FAIL');
+  assert.match(r.detail, /C7/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.6：索引层三件套未全锁 → FAIL', () => {
+  const dir = specFixture();
+  editJson(dir, 'specs/protected-segments.json', (o) => {
+    o.segments = o.segments.filter((s) => s.path !== 'specs/injection-points.json');
+  });
+  const r = inFixture(dir, () => LINT.check_14_6());
+  assert.strictEqual(r.state, 'FAIL');
+  assert.match(r.detail, /injection-points/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.6：C1 身份声明被标可自改 → FAIL', () => {
+  const dir = specFixture();
+  editJson(dir, 'specs/classification-table.json', (o) => { o.classes.C1.self_modifiable = true; });
+  const r = inFixture(dir, () => LINT.check_14_6());
+  assert.strictEqual(r.state, 'FAIL');
+  assert.match(r.detail, /C1/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.6：索引键变更没登记「改名后怎么找到我」→ FAIL', () => {
+  const dir = specFixture();
+  editJson(dir, 'specs/changes.json', (o) => { o.changes[0].index_keys_changed = true; });
+  const r = inFixture(dir, () => LINT.check_14_6());
+  assert.strictEqual(r.state, 'FAIL');
+  assert.match(r.detail, /redirect_alias|改名/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('第十五条：成员名册被删 → FAIL（记录不够格被核）', () => {
+  const dir = specFixture({ git: true, withDocs: true });
+  const d = path.join(dir, 'documents', 'parliament-records', '2026-09-awakening-review');
+  for (const n of fs.readdirSync(d)) {
+    const p = path.join(d, n);
+    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').filter((l) => !/成员|议员|席位|参与者/.test(l)).join('\n'));
+  }
+  const r = inFixture(dir, () => LINT.check_15_1());
+  assert.strictEqual(r.state, 'FAIL');
+  assert.match(r.detail, /成员名册/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('第十五条：记录被二次提交改过 → FAIL（append-only 被破坏）', () => {
+  const dir = specFixture({ git: true, withDocs: true });
+  const p = path.join(dir, 'documents', 'parliament-records', '2026-09-awakening-review', 'round1-summary.md');
+  fs.appendFileSync(p, '\n补一句\n');
+  spawnSync('git', ['add', '-A'], { cwd: dir });
+  spawnSync('git', ['commit', '-qm', '2'], { cwd: dir });
+  const r = inFixture(dir, () => LINT.check_15_1());
+  assert.strictEqual(r.state, 'FAIL');
+  assert.match(r.detail, /append-only/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('第十五条：不是在 git 里 → UNDECIDED，不是 PASS（核不了 ≠ 通过）', () => {
+  const dir = specFixture({ git: false, withDocs: true });
+  const r = inFixture(dir, () => LINT.check_15_1());
+  assert.strictEqual(r.state, 'UNDECIDED');
+  assert.ok(r.fix, 'UNDECIDED 必须说明怎么才能核');
+  fs.rmSync(dir, { recursive: true, force: true });
 });

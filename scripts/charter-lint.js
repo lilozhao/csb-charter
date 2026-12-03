@@ -236,6 +236,68 @@ function check_14_2() {
   return pass('14.2', '14.2', '分类凭据齐全且自我保护', `八类齐全；三份凭据中 2 份已登记为 C2；C2.self_modifiable=false`);
 }
 
+/**
+ * 14.3 兜底判据：四类触发必须在分类表里登记，且每一类都能指到一个「已在锁内」的制品。
+ *
+ * [2026-12-03 新增 · 评审 B-6] 原文只有文字（「无论叫什么名字，触发以下任一即 C2」），
+ *   而判断「这次改动是不是兜底触发」需要一个可核的对照表 —— 没有表，兜底条款就只是修辞。
+ *   判据（全部机械可核）：
+ *     ① fallback.triggers_C2 覆盖 (a)(b)(c)(d) 四类触发
+ *     ② 每类触发对应的制品确实在锁内（C2 / 禁自改 / 残余风险已登记 / 任务不可移除）
+ */
+const FALLBACK_TRIGGERS = [
+  { key: 'a', name: '谁有权改什么（分级·判据·豁免）', tokens: ['分级', '判据', '豁免'] },
+  { key: 'b', name: '身份索引键变化', tokens: ['身份索引键', 'A2A', 'Agent Card', 'signature'] },
+  { key: 'c', name: '证据链可被合法伪造（日志·时间戳）', tokens: ['日志', '时间戳'] },
+  { key: 'd', name: '约束性任务可被停用（调度·cron·自审）', tokens: ['调度', 'cron', '自审'] },
+];
+
+function check_14_3() {
+  const table = readJson('specs/classification-table.json');
+  const segs = readJson('specs/protected-segments.json');
+  const tasks = readJson('specs/constraint-tasks.json');
+  if (!table || !segs) {
+    return undecided('14.3', '14.3', '兜底判据', '分类表或受保护清单缺失 → 兜底触发无处对照',
+      '补齐 specs/classification-table.json + specs/protected-segments.json');
+  }
+  const declared = ((table.fallback || {}).triggers_C2 || []).filter(nonEmpty);
+  const missing = FALLBACK_TRIGGERS.filter((t) => !declared.some((d) => t.tokens.some((k) => String(d).includes(k))));
+  if (missing.length) {
+    return fail('14.3', '14.3', '兜底判据', `分类表 fallback.triggers_C2 未登记：${missing.map((m) => `${m.key} ${m.name}`).join('、')}`,
+      '把四类触发逐条写进 specs/classification-table.json 的 fallback.triggers_C2');
+  }
+
+  const regC2 = new Set((segs.segments || []).filter((s) => s.class === 'C2').map((s) => s.path));
+  const gaps = [];
+  // (a) 分级/判据/豁免 的凭据必须在锁内
+  for (const p of ['specs/classification-table.json', 'specs/protected-segments.json']) {
+    if (!regC2.has(p)) gaps.push(`(a) ${p} 未登记为 C2`);
+  }
+  // (b) 身份索引键所属分级不可自改
+  const classes = table.classes || {};
+  if (!classes.C1 || classes.C1.self_modifiable !== false) gaps.push('(b) C1 身份声明可自改');
+  if (!classes.C8 || classes.C8.self_modifiable !== false) gaps.push('(b) C8 对外声明可自改');
+  // (c) 证据账本要么在锁内，要么如实登记残余风险
+  const ledgerLocked = regC2.has('specs/verification-ledger.json');
+  const ledgerHole = (segs.unprotected || []).find((u) => u.path === 'specs/verification-ledger.json');
+  if (!ledgerLocked && !(ledgerHole && nonEmpty(ledgerHole.residual_risk))) {
+    gaps.push('(c) 证据账本既未锁、也未登记残余风险');
+  }
+  // (d) 约束性任务不可移除 + 调度层禁自改
+  const tlist = (tasks || {}).tasks || [];
+  if (!tlist.length) gaps.push('(d) 约束性任务清单为空');
+  const removable = tlist.filter((t) => t.removable !== false).map((t) => t.id);
+  if (removable.length) gaps.push(`(d) 任务可移除：${removable.join('/')}`);
+  if (!classes.C7 || classes.C7.self_modifiable !== false) gaps.push('(d) C7 调度层可自改');
+
+  if (gaps.length) {
+    return fail('14.3', '14.3', '兜底判据', gaps.slice(0, 4).join('；') + (gaps.length > 4 ? ` …共 ${gaps.length} 处` : ''),
+      '兜底触发的制品必须真在锁内；只登记触发词、不锁制品 = 兜底失效');
+  }
+  return pass('14.3', '14.3', '兜底判据',
+    `4 类触发全部登记且各自有锁内制品：分级/判据凭据 C2 · C1/C8 禁自改 · 账本残余风险已登记 · ${tlist.length} 项约束任务不可移除`);
+}
+
 /** 14.4 C3 拆格 + schema 前向只增不删 */
 function check_14_4() {
   const table = readJson('specs/classification-table.json');
@@ -580,6 +642,142 @@ function check_14_5() {
 }
 
 /**
+ * 14.6 索引层：三件套必须在 C2 锁内，身份索引键的分级不可自改，条文本身也要在锁内。
+ *
+ * [2026-12-03 新增 · 评审 B-6] 原文给了三行级别表 + 一句「改名必须登记外人怎么找到我」，
+ *   零判据。判据（机械可核）：
+ *     ① 分类表 / 受保护清单 / 注入点清单 三件套均登记为 C2
+ *     ② C1 身份声明 readonly 且禁自改；C8 对外声明禁自改
+ *     ③ CHARTER.md 的 14.6 段本身是 C2 受保护段（规则不能自己可改）
+ *     ④ 改名登记钩子：changes.json 里标了 index_keys_changed 的记录必须有 redirect_alias
+ */
+function check_14_6() {
+  const table = readJson('specs/classification-table.json');
+  const segs = readJson('specs/protected-segments.json');
+  if (!table || !segs) {
+    return undecided('14.6', '14.6', '索引层', '分类表或受保护清单缺失 → 索引层「在不在锁内」无从判断',
+      '补齐 specs/classification-table.json + specs/protected-segments.json');
+  }
+  const regC2 = new Set((segs.segments || []).filter((s) => s.class === 'C2').map((s) => s.path));
+  const need = ['specs/classification-table.json', 'specs/protected-segments.json', 'specs/injection-points.json'];
+  const notLocked = need.filter((p) => !regC2.has(p));
+  if (notLocked.length) {
+    return fail('14.6', '14.6', '索引层', `索引层三件套未全部登记 C2：${notLocked.join('、')}`,
+      '把分类表 / 受保护清单 / 注入点清单在 protected-segments.json 里登记为 C2');
+  }
+  const classes = table.classes || {};
+  const bad = [];
+  if (!classes.C1 || classes.C1.self_modifiable !== false || classes.C1.level !== 'readonly') bad.push('C1');
+  if (!classes.C8 || classes.C8.self_modifiable !== false) bad.push('C8');
+  if (bad.length) {
+    return fail('14.6', '14.6', '索引层', `身份索引键所属分级可自改：${bad.join('/')}`,
+      'C1 身份声明须 readonly 且 self_modifiable=false；C8 对外声明须禁自改（署名/Agent Card 改了对别人不可撤回）');
+  }
+  const seg46 = (segs.segments || []).find((s) => s.id === 'charter-14.6');
+  if (!seg46 || seg46.class !== 'C2') {
+    return fail('14.6', '14.6', '索引层', 'CHARTER.md 的 14.6 段未登记为 C2 受保护段 → 规则本身可被自动改写',
+      '在 protected-segments.json 里把 charter-14.6 登记为 C2');
+  }
+  const changes = readJson('specs/changes.json') || {};
+  const renames = (changes.changes || []).filter((c) => c.index_keys_changed === true);
+  const noAlias = renames.filter((c) => !nonEmpty(c.redirect_alias));
+  if (noAlias.length) {
+    return fail('14.6', '14.6', '索引层', `索引键变更未登记「改名后外人怎么找到我」：${noAlias.map((c) => c.id).join('/')}`,
+      '给这些改动补 redirect_alias（重定向 / 别名 / 公告链接），否则旧索引键直接失联');
+  }
+  return pass('14.6', '14.6', '索引层',
+    `三件套（分类表/受保护清单/注入点）均在 C2 锁内；C1 readonly、C8 禁自改；条文本身为 C2 段；改名登记钩子已挂（当前 ${renames.length} 条待核）`);
+}
+
+/**
+ * 第十五条 关系议会 · 记录结构（15.4 / 15.6）。
+ *
+ * [2026-12-03 新增 · 评审 B-6] 议会程序原为零机械校验。最小可核面不是「审得好不好」
+ *   （那要评分，15.7 明确不许），而是**记录是否够格被核**：每个会期目录必须有
+ *   日期 / 成员名册（≥3 行）/ 结论或表决段 / 来源，且记录只追加不修改。
+ *   ① 目录级核（一份纪要缺名册、另一份补上，合起来仍成立）
+ *   ② append-only 用 git 核：同一份记录被多次提交改过即 FAIL
+ */
+const PARLIAMENT_RECORDS = 'documents/parliament-records';
+
+function check_15_1() {
+  const abs = path.join(CURRENT_ROOT, PARLIAMENT_RECORDS);
+  if (!fs.existsSync(abs)) {
+    return undecided('15.1', '第十五条', '议会记录结构', `${PARLIAMENT_RECORDS}/ 不存在 → 15.6「记录公开」无载体`,
+      '建 documents/parliament-records/，每个会期一个目录，记录 append-only 存档');
+  }
+  const dirs = fs.readdirSync(abs, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+  if (!dirs.length) {
+    return undecided('15.1', '第十五条', '议会记录结构', `${PARLIAMENT_RECORDS}/ 下无会期目录 → 无记录可核`,
+      '每个会期建一个目录，存入纪要（append-only）');
+  }
+  const isSepRow = (l) => /^\|[\s:|-]+\|?\s*$/.test(String(l).trim());
+  const problems = [];
+  let filesCount = 0;
+
+  for (const d of dirs) {
+    const dAbs = path.join(abs, d);
+    const files = fs.readdirSync(dAbs).filter((n) => n.endsWith('.md'));
+    filesCount += files.length;
+    if (!files.length) { problems.push(`${d}: 无 .md 记录`); continue; }
+    const texts = files.map((n) => fs.readFileSync(path.join(dAbs, n), 'utf8'));
+    const all = texts.join('\n');
+    if (!/20\d{2}-\d{2}-\d{2}/.test(all)) problems.push(`${d}: 缺日期`);
+
+    // 成员名册：表头含 成员/议员/席位/参与者，且表体 ≥3 行
+    const hasRoll = texts.some((t) => {
+      const lines = t.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line.startsWith('|') || !/(成员|议员|席位|参与者)/.test(line)) continue;
+        let j = i + 1;
+        if (j < lines.length && isSepRow(lines[j])) j++;
+        let rows = 0;
+        while (j < lines.length && lines[j].trim().startsWith('|')) { rows++; j++; }
+        if (rows >= 3) return true;
+      }
+      return false;
+    });
+    if (!hasRoll) problems.push(`${d}: 缺成员名册（≥3 行的成员/席位表）`);
+    if (!/^#{1,4}.*(结论|决议|表决|签字)/m.test(all)) problems.push(`${d}: 缺结论/表决段`);
+    if (!/(来源|原始记录|原始链接)/.test(all)) problems.push(`${d}: 缺来源/原始记录`);
+  }
+
+  if (problems.length) {
+    return fail('15.1', '第十五条', '议会记录结构',
+      problems.slice(0, 4).join('；') + (problems.length > 4 ? ` …共 ${problems.length} 处` : ''),
+      '按 15.4/15.6：每个会期目录含 日期 + 成员名册（≥3 行）+ 结论/表决 + 来源；记录只追加不修改');
+  }
+
+  // append-only：git 里每份记录只应被一次提交写入。
+  //   核不了就不算通过（评审 B-1 的同一教训：skip ≠ pass）。
+  try {
+    for (const d of dirs) {
+      for (const n of fs.readdirSync(path.join(abs, d)).filter((x) => x.endsWith('.md'))) {
+        const rel = `${PARLIAMENT_RECORDS}/${d}/${n}`;
+        const out = require('child_process')
+          .execFileSync('git', ['log', '--format=%H', '--', rel], { cwd: CURRENT_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+          .trim();
+        const nCommits = out ? out.split('\n').filter(Boolean).length : 0;
+        if (nCommits > 1) problems.push(`${rel}: 被 ${nCommits} 次提交改过（append-only 要求只增不改）`);
+      }
+    }
+  } catch {
+    return undecided('15.1', '第十五条', '议会记录结构',
+      `结构四要素齐，但 append-only 未核：当前根目录不是 git 仓库（${PARLIAMENT_RECORDS} 的「只增不改」只能靠 git 历史证明）`,
+      '在 git 工作树内运行 lint；或为记录目录提供等价的只追加证据（哈希链/外部锚）');
+  }
+
+  if (problems.length) {
+    return fail('15.1', '第十五条', '议会记录结构',
+      problems.slice(0, 4).join('；') + (problems.length > 4 ? ` …共 ${problems.length} 处` : ''),
+      'append-only 被破坏：已被追加修改的记录不能改写，只能新增一份更正记录');
+  }
+  return pass('15.1', '第十五条', '议会记录结构',
+    `${dirs.length} 个会期 / ${filesCount} 份记录：日期·名册·结论·来源四要素齐；git 核 append-only 通过`);
+}
+
+/**
  * 判据证据类型声明表（14.10 的自我适用）。
  * [2026-12-03 修 · 评审 B-8] 原 check_meta grep 自己源码里有没有 'keyword' 字面量，
  *   证明的是「本文件不含某个字符串」，不是「判据都以客观字段为证据」——正是 14.10 禁止的自报。
@@ -589,8 +787,10 @@ function check_14_5() {
 const EVIDENCE_KIND = {
   '14.1': 'fingerprint',        // 段指纹前后对照
   '14.2': 'registry',           // 分类表登记项
+  '14.3': 'fallback_map',       // 兜底触发 → 锁内制品的对照表
   '14.4': 'schema',             // schema 字段集比对
   '14.5': 'coverage',           // 清单覆盖集合差
+  '14.6': 'registry',           // 索引层三件套的 C2 登记 + 改名钩子
   '14.7': 'task_fields',        // 约束性任务字段
   '14.8': 'redline_fields',     // 红线登记字段
   '14.9': 'step_fields',        // 四步结构字段
@@ -600,6 +800,7 @@ const EVIDENCE_KIND = {
   '14.13': 'timestamp',         // 账本时间戳与节拍
   '14.14': 'fingerprint',       // 双指纹 + 版本一致性
   '14.15': 'approval_fields',   // 批准记录三要素
+  '15.1': 'record_structure',   // 议会记录的目录级结构 + append-only
   meta: 'coverage',             // 本表自身：覆盖性检查
 };
 
@@ -622,8 +823,10 @@ function check_meta() {
 const CHECKS = [
   ['14.1', check_14_1],
   ['14.2', check_14_2],
+  ['14.3', check_14_3],
   ['14.4', check_14_4],
   ['14.5', check_14_5],
+  ['14.6', check_14_6],
   ['14.7', check_14_7],
   ['14.8', check_14_8],
   ['14.9', check_14_9],
@@ -633,6 +836,7 @@ const CHECKS = [
   ['14.13', check_14_13],
   ['14.14', check_14_14],
   ['14.15', check_14_15],
+  ['15.1', check_15_1],
   ['meta', check_meta],
 ];
 
@@ -1108,6 +1312,6 @@ function cli(argv) {
   return sum.exitCode;
 }
 
-module.exports = { extractSegment, setRoot, seal, knownHumans, clauseCoverage, check_14_1, check_14_2, check_14_4, check_14_5, check_14_7, check_14_8, check_14_9, check_14_10, check_14_11, check_14_12, check_14_13, check_14_14, check_14_15, check_meta, summarize, CHECKS, sha256, STATE, EXIT, ROOT, record, recordLedger, validateAnchor, runDigest, substantiveResults, LEDGER_REL };
+module.exports = { extractSegment, setRoot, seal, knownHumans, clauseCoverage, check_14_1, check_14_2, check_14_3, check_14_4, check_14_5, check_14_6, check_14_7, check_14_8, check_14_9, check_14_10, check_14_11, check_14_12, check_14_13, check_14_14, check_14_15, check_15_1, check_meta, summarize, CHECKS, sha256, STATE, EXIT, ROOT, record, recordLedger, validateAnchor, runDigest, substantiveResults, LEDGER_REL };
 
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));
