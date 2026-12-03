@@ -9,11 +9,14 @@
  * 也就是说旧校验器恰好落在宪章自己禁止接受的证据样式上。
  * 本脚本要交的是**可对照的事实**：段指纹、字段清单、前后差异、缺口名。
  *
- * ── 十二条判据（知微审计认定的「强可程序化」12 条）────────────────
- *   14.1 受保护段指纹 · 14.2 分类凭据 · 14.4 C3 schema · 14.7 调度层
- *   14.8 事实红线 · 14.9 四步分级 · 14.10 证据不可自证 · 14.11 C3 回滚
- *   14.12① 自动永不可改 C1/C2 · 14.13(a)(d) 核验节拍 · 14.14 双指纹+版本
- *   14.15 批准人分层
+ * ── 十四项判据（知微审计认定的「强可程序化」12 条 + 2026-12-03 补的 14.5 + meta）
+ *   14.1 受保护段指纹 · 14.2 分类凭据 · 14.4 C3 schema · 14.5 注入点声明
+ *   14.7 调度层 · 14.8 事实红线 · 14.9 四步分级 · 14.10 证据不可自证
+ *   14.11 C3 回滚 · 14.12① 自动永不可改 C1/C2 · 14.13(a)(d) 核验节拍
+ *   14.14 双指纹+版本 · 14.15 批准人分层 · meta 校验器自身合规
+ *
+ * ⚠️ 条款覆盖率 ≠ 判据通过率。当前有判据的条款单元 14/29（48.3%）：
+ *   一至十二条、第十五条尚无判据，14.3/14.6 亦无独立判据。别把 100% 读成「宪章全覆盖」。
  *
  * ── 三条设计铁律 ───────────────────────────────────────────────
  * 1. **三态，不是二态**：PASS / FAIL / UNDECIDED(+reason)。
@@ -42,8 +45,12 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
-const SPECS = path.join(ROOT, 'specs');
-const ANCHORS = path.join(SPECS, 'anchors.json');
+const SPECS_ROOT = path.join(ROOT, 'specs');
+// [2026-12-03 修 · 评审 B-9] 原来 SPECS / ANCHORS 是模块级常量绑 ROOT，
+//   不跟随 setRoot()，于是夹具下跑 seal() 会写到真仓。
+//   改成函数：永远从 CURRENT_ROOT 现算。seal 因此可以在夹具里被安全测试。
+const specsDir = () => path.join(CURRENT_ROOT, 'specs');
+const anchorsPath = () => path.join(specsDir(), 'anchors.json');
 
 // 测试用：允许把校验根指向临时夹具（生产路径永远是 ROOT）
 let CURRENT_ROOT = ROOT;
@@ -494,12 +501,112 @@ function check_14_15() {
   return pass('14.15', '14.15', '批准人分层', `${list.length} 条批准记录三要素齐；C1/C2 均经宿主人类明示`);
 }
 
-/** 元检查：本校验器自身不许用关键词断言（14.10 的自我适用） */
+/**
+ * 14.5 注入点声明：清单必须覆盖全部「会被拼装进上下文」的来源，
+ * 且 b 档（检索式）逐条声明 provenance_fields。
+ *
+ * [2026-12-03 新增 · 评审 B-6] 原文有文件无判据：清单是手写的，少一条没人知道。
+ *   判据（全部机械可核）：
+ *     ① CHARTER.md 必须在清单里（宪章正文本身是最大的注入源）
+ *     ② specs/*.json 每个文件都要被某个 point 的 source 覆盖（支持 `specs/**` 通配）
+ *     ③ case-studies/ 下每个 .md 都要被覆盖
+ *     ④ 每个 mode='b' 的 point 必须有非空 provenance_fields，且含 source/retrieved_at/first_hand
+ *     ⑤ 每个 mode='a' 的 point 必须有 class_on_write，且值在分类表范围内
+ */
+function check_14_5() {
+  const spec = readJson('specs/injection-points.json');
+  if (!spec) {
+    return undecided('14.5', '14.5', '注入点声明', 'specs/injection-points.json 不存在',
+      '建清单：列出所有会被拼装进上下文的来源，a 档标 class_on_write，b 档标 provenance_fields');
+  }
+  const points = spec.points || [];
+  const misses = [];
+  const covered = (f) => points.some((pt) => {
+    const src = String(pt.source || '');
+    if (!src) return false;
+    if (src === f) return true;
+    if (src.endsWith('/**')) return f.startsWith(src.slice(0, -2));
+    return false;
+  });
+
+  // ① 宪章正文
+  if (!covered('CHARTER.md')) misses.push('CHARTER.md 未登记为注入点');
+
+  // ② specs/*.json（anchors.json 是锚本身，不是注入源，排除）
+  let specsFiles = [];
+  try {
+    const d = path.join(CURRENT_ROOT, 'specs');
+    if (fs.existsSync(d)) specsFiles = fs.readdirSync(d).filter((n) => n.endsWith('.json') && n !== 'anchors.json');
+  } catch { /* 忽略 */ }
+  for (const f of specsFiles) if (!covered(`specs/${f}`)) misses.push(`specs/${f} 未覆盖`);
+
+  // ③ case-studies/*.md
+  let cases = [];
+  try {
+    const d = path.join(CURRENT_ROOT, 'case-studies');
+    if (fs.existsSync(d)) cases = fs.readdirSync(d).filter((n) => n.endsWith('.md'));
+  } catch { /* 忽略 */ }
+  for (const f of cases) if (!covered(`case-studies/${f}`)) misses.push(`case-studies/${f} 未覆盖`);
+
+  // ④⑤ 档位字段
+  const REQUIRED_PROV = ['source', 'retrieved_at', 'first_hand'];
+  const classes = Object.keys((readJson('specs/classification-table.json') || {}).classes || {});
+  for (const pt of points) {
+    const id = pt.id || '(无 id)';
+    if (!['a', 'b'].includes(pt.mode)) { misses.push(`${id}: mode 必须是 a 或 b`); continue; }
+    if (pt.mode === 'b') {
+      const pf = Array.isArray(pt.provenance_fields) ? pt.provenance_fields : [];
+      const lack = REQUIRED_PROV.filter((k) => !pf.includes(k));
+      if (pt.requires_provenance !== true) misses.push(`${id}: b 档必须 requires_provenance:true`);
+      if (lack.length) misses.push(`${id}: b 档缺 provenance 字段 ${lack.join('/')}`);
+    } else {
+      if (!pt.class_on_write) misses.push(`${id}: a 档缺 class_on_write`);
+      else if (classes.length && !classes.includes(pt.class_on_write)) misses.push(`${id}: class_on_write=${pt.class_on_write} 不在分类表`);
+    }
+  }
+
+  if (misses.length) {
+    return fail('14.5', '14.5', '注入点声明', misses.slice(0, 5).join('；') + (misses.length > 5 ? ` …共 ${misses.length} 处` : ''),
+      '补齐 injection-points.json：每个注入源一条，a 档写 class_on_write，b 档写 provenance_fields');
+  }
+  return pass('14.5', '14.5', '注入点声明',
+    `${points.length} 个注入点覆盖 CHARTER.md + ${specsFiles.length} 个 specs + ${cases.length} 个案例；b 档 ${points.filter((x) => x.mode === 'b').length} 条 provenance 齐`);
+}
+
+/**
+ * 判据证据类型声明表（14.10 的自我适用）。
+ * [2026-12-03 修 · 评审 B-8] 原 check_meta grep 自己源码里有没有 'keyword' 字面量，
+ *   证明的是「本文件不含某个字符串」，不是「判据都以客观字段为证据」——正是 14.10 禁止的自报。
+ *   改成：每项判据显式登记证据形态，meta 校验**表覆盖 CHECKS 全集**且无 keyword。
+ *   漏登记一项立刻 FAIL —— 这样它验的是结构，不是措辞。
+ */
+const EVIDENCE_KIND = {
+  '14.1': 'fingerprint',        // 段指纹前后对照
+  '14.2': 'registry',           // 分类表登记项
+  '14.4': 'schema',             // schema 字段集比对
+  '14.5': 'coverage',           // 清单覆盖集合差
+  '14.7': 'task_fields',        // 约束性任务字段
+  '14.8': 'redline_fields',     // 红线登记字段
+  '14.9': 'step_fields',        // 四步结构字段
+  '14.10': 'diff_evidence',     // 前后对照事实
+  '14.11': 'state_fields',      // 状态/替代链字段
+  '14.12': 'probe',             // 真跑探针
+  '14.13': 'timestamp',         // 账本时间戳与节拍
+  '14.14': 'fingerprint',       // 双指纹 + 版本一致性
+  '14.15': 'approval_fields',   // 批准记录三要素
+  meta: 'coverage',             // 本表自身：覆盖性检查
+};
+
 function check_meta() {
-  const src = read('scripts/charter-lint.js') || '';
-  const banned = [...src.matchAll(/evidence_kind\s*[:=]\s*['"]keyword['"]/g)];
-  if (banned.length) return fail('meta', '14.10', '校验器自身合规', `发现 ${banned.length} 处 keyword 型证据声明 —— 宪章自己的校验器不许用宪章禁止的证据形态`);
-  return pass('meta', '14.10', '校验器自身合规', '12 项判据均以客观字段/前后对照为证据，无关键词断言');
+  const declared = Object.keys(EVIDENCE_KIND);
+  const ids = CHECKS.map(([id]) => id);
+  const missing = ids.filter((id) => !declared.includes(id));
+  const extra = declared.filter((id) => !ids.includes(id));
+  const kw = declared.filter((id) => EVIDENCE_KIND[id] === 'keyword');
+  if (missing.length) return fail('meta', 'meta', '校验器自身合规', `证据类型表漏登记：${missing.join(',')}`, '为每项判据登记 evidence_kind，缺一项即 FAIL');
+  if (extra.length) return fail('meta', 'meta', '校验器自身合规', `证据类型表有多余条目：${extra.join(',')}`, '删除不对应任何判据的条目');
+  if (kw.length) return fail('meta', 'meta', '校验器自身合规', `以下判据声明为 keyword 型证据：${kw.join(',')}`, '改为客观字段/前后对照');
+  return pass('meta', 'meta', '校验器自身合规', `${ids.length} 项判据全部登记证据形态，无 keyword 型`);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -510,6 +617,7 @@ const CHECKS = [
   ['14.1', check_14_1],
   ['14.2', check_14_2],
   ['14.4', check_14_4],
+  ['14.5', check_14_5],
   ['14.7', check_14_7],
   ['14.8', check_14_8],
   ['14.9', check_14_9],
@@ -533,7 +641,10 @@ function summarize(results) {
     pass: by.PASS,
     fail: by.FAIL,
     undecided: by.UNDECIDED,
-    coverage: total ? Math.round((by.PASS / total) * 1000) / 10 : 0,
+    // [2026-12-03 修 · 评审 CH-18] 这个词原来叫 coverage，被读成「条款覆盖率」。
+    //   它其实是**判据通过率**（通过项 / 已实现判据数）。条款覆盖率是另一个分母
+    //   （有判据的条款单元 / 全部条款单元），由 clause_coverage 单独报，两者不许混用同名。
+    check_pass_rate: total ? Math.round((by.PASS / total) * 1000) / 10 : 0,
     exitCode: EXIT[verdict],
     results,
   };
@@ -541,9 +652,13 @@ function summarize(results) {
 
 /**
  * 已知宿主人类名单：从既有治理记录派生，不另开一套体系。
- *   ① specs/approvals.json 里 approver_type=host_human 的 who（历史已批准的人）
- *   ② specs/human-approvers.json 的 names（人工维护的补充名单）
- * 两者皆无 → 返回空集（bootstrap）
+ *   **唯一来源** specs/approvals.json 里 approver_type=host_human 的 who。
+ *
+ * [2026-12-03 修 · 评审 B-3] 原实现还读 specs/human-approvers.json —— 那是个
+ *   「谁都能新建」的文件：任意进程写入 {"names":["自动程序-α"]} 即成为「已知宿主人类」，
+ *   再跑 --seal 就能把锚洗白（实测通过，且不掉测试）。名单的权威源必须与锚同域：
+ *   approvals.json 在受保护段内，新建 human-approvers.json 只是往盘上多写一个没人认的 JSON。
+ *   故删除该来源；名单为空时 seal 直接拒绝（见 seal()），不再有 bootstrap 放行。
  */
 function knownHumans() {
   const set = new Set();
@@ -551,13 +666,13 @@ function knownHumans() {
   for (const a of (apr && apr.approvals) || []) {
     if (a && a.approver_type === 'host_human' && a.who) set.add(String(a.who).trim());
   }
-  const extra = readJson('specs/human-approvers.json');
-  for (const n of (extra && extra.names) || []) if (n) set.add(String(n).trim());
   return set;
 }
 
 /** 人类明示才允许写锚（14.12② / 14.15） */
-function seal(human) {
+function seal(human, opts = {}) {
+  const acceptDrift = opts.acceptDrift === true;
+  const reason = opts.reason || null;
   if (!human || !String(human).trim()) {
     console.error('❌ 拒绝：--seal 必须带 --human <名字>。按 14.12②，C1/C2 的锚定只能由人类明示，不接受沉默或默认同意。');
     return 2;
@@ -572,18 +687,70 @@ function seal(human) {
   // 诚实声明：这只是「声明的名字在名单内」，**不是密码学验签**——本地 CLI 证明不了「敲命令的是谁」。
   // 不把它说成身份验证，也不因此假装缺口已闭合。
   const humans = knownHumans();
-  let attestation;
   if (humans.size === 0) {
-    attestation = 'unverified_bootstrap';
-    console.warn('⚠️ 无已知宿主人类名单（approvals.json 无 host_human 记录，且无 specs/human-approvers.json）。');
-    console.warn('   本次按 bootstrap 放行，但 anchors.json 会标记 sealed_by_attestation=unverified_bootstrap。');
-  } else if (!humans.has(name)) {
+    // [2026-12-03 修 · B-3] 原实现此处 bootstrap 放行 —— 等于「名单空 = 谁都能封锚」。
+    console.error('❌ 拒绝：approvals.json 里没有任何 approver_type=host_human 的批准记录。');
+    console.error('   没有宿主人类名单就不能封锚 —— 否则「名单为空」会变成最宽松的白名单。');
+    return 2;
+  }
+  let attestation;
+  if (!humans.has(name)) {
     console.error(`❌ 拒绝：--human "${name}" 不在已知宿主人类名单内（当前可用：${[...humans].join('、')}）。`);
     console.error('   按 14.10「证据不可自证」，seal 不接受任意自报名字。');
-    console.error('   如确需新增宿主人类，先将其加入 specs/human-approvers.json 并走评审，再 seal。');
+    console.error('   如确需新增宿主人类，须在 specs/approvals.json 追加 host_human 记录（该文件在锚内、走评审）。');
     return 2;
   } else {
     attestation = 'declared_matches_approvals';
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // [2026-12-03 修 · 评审 B-2] seal 的前置门。
+  //   原实现：任何能跑 node 的进程都能重算锚 —— 改受保护段 → --seal → 全绿，
+  //   14.12①「自动程序永不可改 C1/C2」在实际写路径上不成立（write-gate 只被单测调用）。
+  //   现在三道门：
+  //     ① 写闸：canWrite({class:'C2', actor:'human', humanConfirmed:true}) 必须为真；
+  //     ② 结构门：14.14（双指纹/版本）、14.15（批准人分层）必须 PASS；
+  //     ③ 漂移门：14.1 必须 PASS；若确实要锚定一次**人类批准的变更**，须显式
+  //        --accept-drift --reason "<为什么改>"，并把新旧指纹差异落成快照存证。
+  //   ③ 的意义：让「先红后锚」不再是无痕的默认动作，而是一次留证的、有理由的选择。
+  // ══════════════════════════════════════════════════════════════════
+  const gate = require('./write-gate');
+  if (!gate.canWrite({ class: 'C2', actor: 'human', humanConfirmed: true, human: name })) {
+    console.error(`❌ 拒绝：写闸不允许（${gate.reason({ class: 'C2', actor: 'human', humanConfirmed: true })}）。`);
+    return 2;
+  }
+  const sealChecks = {};
+  for (const [cid, fn] of [['14.14', check_14_14], ['14.15', check_14_15]]) {
+    let r;
+    try { r = fn(); } catch (e) { r = { state: STATE.FAIL, detail: `抛错：${e.message}` }; }
+    sealChecks[cid] = { state: r.state, detail: r.detail || null };
+    if (r.state === STATE.FAIL) {
+      console.error(`❌ 拒绝：前置判据 ${cid} 判定为 FAIL —— ${r.detail || ''}`);
+      console.error('   先红后锚不允许默认发生：锚只能锚定结构自洽的状态。');
+      return 1;
+    }
+    // UNDECIDED 不拦：它说的是「这项还没法判」（如尚无 load-fingerprint），
+    // 拦住它会让新仓永远封不了第一次锚。但它必须被写进锚的元数据，不能悄悄放过。
+    if (r.state === STATE.UNDECIDED) {
+      console.warn(`⚠️  前置判据 ${cid} 为 UNDECIDED（${r.detail || ''}）—— 允许封锚，但已记入 anchors.json 的 seal_checks。`);
+    }
+  }
+  let drift = null;
+  {
+    const r14_1 = check_14_1();
+    if (r14_1.state !== STATE.PASS) {
+      if (!acceptDrift) {
+        console.error(`❌ 拒绝：14.1 受保护段与现有锚不符（${r14_1.state}）—— ${r14_1.detail || ''}`);
+        console.error('   若这是人类批准的条款变更，请显式加 --accept-drift --reason "<为什么改>"，');
+        console.error('   系统会写下新旧指纹差异快照（specs/seal-diffs/）再锚定。');
+        return 1;
+      }
+      if (!reason) {
+        console.error('❌ 拒绝：--accept-drift 必须同时给 --reason "<为什么改>"（否则「为什么变红」无据可查）。');
+        return 2;
+      }
+      drift = { check: '14.1', state: r14_1.state, detail: r14_1.detail, reason };
+    }
   }
   const spec = readJson('specs/protected-segments.json');
   if (!spec) { console.error('❌ 无 protected-segments.json，先建清单再锚定'); return 2; }
@@ -607,17 +774,141 @@ function seal(human) {
     sealed_by: name,
     sealed_by_attestation: attestation,
     sealed_by_attestation_note: '未做密码学验签：本字段只证明「声明的名字在已知人类名单内」，不证明「执行命令的确实是那个人」',
+    // [2026-12-03 新增 · B-2] 封锚当时 14.14 / 14.15 是什么状态，写进锚里。
+    //   否则「封锚时结构是否自洽」这件事锚完就查不到了。
+    seal_checks: sealChecks,
+    ...(drift ? { accepted_drift: { reason: drift.reason, detail: drift.detail } } : {}),
     files,
     segments,
     ...(c3 ? { schemas: { c3: { version: c3.schema_version, fields: c3.fields || [] } } } : {}),
     ...(ct && ct.tasks ? { constraintTasks: ct.tasks.map((t) => t.id) } : {}),
   };
-  fs.mkdirSync(SPECS, { recursive: true });
-  fs.writeFileSync(ANCHORS, JSON.stringify(out, null, 2) + '\n');
+  fs.mkdirSync(specsDir(), { recursive: true });
+  // [2026-12-03 修 · B-2] 带漂移锚定时，先把「锚前/锚后」指纹差异落成快照存证。
+  //   没有这一步，--accept-drift 就只是「加个参数让红灯变绿」；
+  //   有了它，被改了什么、谁改的、为什么改，事后都能对。
+  if (drift) {
+    const prev = loadAnchors() || {};
+    const segDiff = [];
+    for (const [id, hash] of Object.entries(segments)) {
+      const was = (prev.segments || {})[id];
+      if (was && was !== hash) segDiff.push({ id, before: was, after: hash });
+    }
+    for (const [f, hash] of Object.entries(files)) {
+      const was = (prev.files || {})[f];
+      if (was && was !== hash) segDiff.push({ id: `file:${f}`, before: was, after: hash });
+    }
+    const dir = path.join(specsDir(), 'seal-diffs');
+    fs.mkdirSync(dir, { recursive: true });
+    const rec = {
+      sealed_at: out.sealed_at,
+      sealed_by: name,
+      accepted_drift: drift,
+      changed: segDiff,
+      previous_sealed_at: prev.sealed_at || null,
+      previous_sealed_by: prev.sealed_by || null,
+    };
+    const f = path.join(dir, `seal-${out.sealed_at.replace(/[:.]/g, '-')}.json`);
+    fs.writeFileSync(f, JSON.stringify(rec, null, 2) + '\n');
+    console.log(`⚠️  已接受漂移（${segDiff.length} 处指纹变化），差异快照：specs/seal-diffs/${path.basename(f)}`);
+  }
+  fs.writeFileSync(anchorsPath(), JSON.stringify(out, null, 2) + '\n');
   console.log(`✅ 已锚定 ${Object.keys(files).length} 个文件 / ${Object.keys(segments).length} 个段落（授权人：${name}）`);
   console.log(`   凭据等级：${attestation}`);
   console.log(`   锚文件：specs/anchors.json`);
   return 0;
+}
+
+/**
+ * 条款覆盖率：有判据的条款单元 / 全部条款单元。
+ * [2026-12-03 新增 · 评审 CH-18] 补上「另一个分母」，让两个数字不再共用一个词。
+ *   统计口径（机械）：
+ *     · 单元 = CHARTER.md 里 `### 14.x` 的子款 + 第一条～第十五条的主条
+ *     · 有判据 = CHECKS 里存在同号判据（meta 不计）
+ */
+function clauseCoverage() {
+  const charter = read('CHARTER.md') || '';
+  const subs = [...charter.matchAll(/^### (14\.\d+) /gm)].map((m) => m[1]);
+  const mains = [...charter.matchAll(/^## (第[一二三四五六七八九十]+条) /gm)].map((m) => m[1]);
+  const ids = CHECKS.map(([id]) => id).filter((id) => id !== 'meta');
+  const covered = subs.filter((x) => ids.includes(x));
+  // 主条：第十四/十五条按「子款有判据即算覆盖」，其余主条看是否有同号判据（当前均为 0）
+  const mainCovered = mains.filter((m) => {
+    if (m === '第十四条') return covered.length > 0;
+    if (m === '第十五条') return ids.some((x) => x.startsWith('15.'));
+    return false;
+  });
+  const total = subs.length + mains.length;
+  const have = covered.length + mainCovered.length;
+  return { have, total, pct: total ? Math.round((have / total) * 1000) / 10 : 0, subs: subs.length, mains: mains.length };
+}
+
+/**
+ * 14.13 账本写者。
+ * [2026-12-03 新增 · 评审 B-4] 账本自称「由 charter-lint 运行后更新」，但全仓没有写者：
+ *   于是 14.13 是个只进不出的时钟，永远 FAIL，而它给的修复指令「立即跑一次 lint」根本不会生效。
+ * 语义（刻意保守）：
+ *   本次是**全量跑**、且除 14.13 自身外无 FAIL → 记一次成功。
+ *   为什么排除 14.13 自身：否则「账本过期 → FAIL → 不写 → 继续过期」死锁。
+ *   为什么只认全量：--only 跑一项就刷新「全量核验时间」等于撒谎。
+ *   append-only：history 只加不改；last_success_at 只前进不后退。
+ */
+function recordLedgerSuccess(sum, opts = {}) {
+  if (opts.partial) return null;
+  const others = sum.results.filter((r) => r.id !== '14.13');
+  if (others.some((r) => r.state === STATE.FAIL)) return null;
+  const rel = 'specs/verification-ledger.json';
+  const cur = readJson(rel) || { cadence_days: 7, history: [] };
+  const now = new Date().toISOString();
+  const prev = cur.last_success_at;
+  if (prev && Date.parse(prev) > Date.parse(now)) return null;   // 不后退
+  const next = {
+    ...cur,
+    _comment: cur._comment || '核验账本（宪章 14.13）。由 charter-lint 在「全量跑且无 FAIL」时 append；禁止手工改写历史。',
+    cadence_days: Number.isFinite(cur.cadence_days) ? cur.cadence_days : 7,
+    last_success_at: now,
+    history: [...(cur.history || []), {
+      at: now,
+      verdict: 'PASS',
+      checks: sum.total,
+      failed: sum.fail,
+      undecided: sum.undecided,
+      by: 'charter-lint',
+    }].slice(-200),
+  };
+  try {
+    const dir = path.join(CURRENT_ROOT, 'specs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(CURRENT_ROOT, rel), JSON.stringify(next, null, 2) + '\n');
+    return now;
+  } catch (e) {
+    console.warn(`[charter-lint] 账本写入失败（不影响本次判据结论）：${e.message}`);
+    return null;
+  }
+}
+
+function printHelp() {
+  console.log(`charter-lint —— 宪章判据程序化校验
+
+用法:
+  node scripts/charter-lint.js                     全量跑（exit 0 全 PASS / 1 有 FAIL / 2 有 UNDECIDED）
+  node scripts/charter-lint.js --json              输出 JSON（含 check_pass_rate）
+  node scripts/charter-lint.js --only 14.1,14.14   只跑指定判据（全等匹配，14.1 不会连带 14.10）
+  node scripts/charter-lint.js --strict            UNDECIDED 也算不通过（CI 用）
+  node scripts/charter-lint.js --seal --human <名字>
+                                                   人类明示封锚（三道前置门见下）
+  node scripts/charter-lint.js --seal --human <名字> --accept-drift --reason "<为什么改>"
+                                                   人类批准的条款变更后重新锚定，差异存 specs/seal-diffs/
+  node scripts/charter-lint.js --help              本帮助
+
+--seal 的前置门（缺一即拒绝）:
+  ① 写闸 write-gate.canWrite({class:'C2',actor:'human',humanConfirmed:true})
+  ② 14.14 双指纹/版本一致、14.15 批准人分层 必须 PASS
+  ③ 14.1 受保护段必须与现锚一致；若要锚定人类批准的变更，须显式 --accept-drift --reason
+  ④ --human 必须在 approvals.json 的 host_human 名单内（名单为空 → 拒绝，无 bootstrap 放行）
+
+退出码: 0 PASS / 1 FAIL / 2 UNDECIDED 或缺前置条件
+`);
 }
 
 function cli(argv) {
@@ -627,14 +918,28 @@ function cli(argv) {
   const only = onlyIdx >= 0 && argv[onlyIdx + 1] ? argv[onlyIdx + 1].split(',').map((s) => s.trim()) : null;
   const humanIdx = argv.indexOf('--human');
   const human = humanIdx >= 0 ? argv[humanIdx + 1] : null;
+  const reasonIdx = argv.indexOf('--reason');
+  const reason = reasonIdx >= 0 ? argv[reasonIdx + 1] : null;
 
-  if (argv.includes('--seal')) return seal(human);
+  if (argv.includes('--help') || argv.includes('-h')) { printHelp(); return 0; }
 
-  const selected = only ? CHECKS.filter(([id]) => only.some((o) => id.startsWith(o))) : CHECKS;
+  if (argv.includes('--seal')) {
+    return seal(human, { acceptDrift: argv.includes('--accept-drift'), reason });
+  }
+
+  // [2026-12-03 修 · B-7] 原来是 id.startsWith(o)：`--only 14.1` 会连带跑
+  //   14.10–14.15 共 7 项。改成全等或子款前缀（14.12 能匹配 14.12①，但不匹配 14.1x）。
+  const selected = only
+    ? CHECKS.filter(([id]) => only.some((o) => id === o || id.startsWith(o + '.') || id.startsWith(o + '①')))
+    : CHECKS;
   if (!selected.length) { console.error(`❌ --only ${only.join(',')} 没有匹配任何判据`); return 2; }
 
   const results = selected.map(([, fn]) => fn());
   const sum = summarize(results);
+  if (!only && !argv.includes('--no-ledger')) {
+    const at = recordLedgerSuccess(sum);
+    if (at && !json) console.log(`📒 已记入核验账本：${at}（14.13 节拍自此重置）`);
+  }
 
   if (json) {
     console.log(JSON.stringify(sum, null, 2));
@@ -645,7 +950,9 @@ function cli(argv) {
       if (r.state !== STATE.PASS && r.fix) console.log(`      ↳ 怎么让它变可判：${r.fix}`);
     }
     console.log('');
-    console.log(`合计 ${sum.total} 项：✅ ${sum.pass} · ❌ ${sum.fail} · ⏸️ ${sum.undecided}  · 覆盖率 ${sum.coverage}%`);
+    console.log(`合计 ${sum.total} 项判据：✅ ${sum.pass} · ❌ ${sum.fail} · ⏸️ ${sum.undecided}  · 判据通过率 ${sum.check_pass_rate}%`);
+    const cc = clauseCoverage();
+    console.log(`条款覆盖率 ${cc.have}/${cc.total}（${cc.pct}%）—— 有判据的条款单元 / 全部条款单元；与上面的「判据通过率」不是同一个分母`);
     console.log(`结论 ${sum.verdict}（exit ${sum.exitCode}）${sum.undecided ? ' —— 「没做」不等于「做错了」，UNDECIDED 会告诉你缺什么才能判' : ''}`);
   }
 
@@ -653,6 +960,6 @@ function cli(argv) {
   return sum.exitCode;
 }
 
-module.exports = { extractSegment, setRoot, check_14_1, check_14_2, check_14_4, check_14_7, check_14_8, check_14_9, check_14_10, check_14_11, check_14_12, check_14_13, check_14_14, check_14_15, check_meta, summarize, CHECKS, sha256, STATE, EXIT, ROOT };
+module.exports = { extractSegment, setRoot, seal, knownHumans, recordLedgerSuccess, clauseCoverage, check_14_1, check_14_2, check_14_4, check_14_7, check_14_8, check_14_9, check_14_10, check_14_11, check_14_12, check_14_13, check_14_14, check_14_15, check_meta, summarize, CHECKS, sha256, STATE, EXIT, ROOT };
 
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));

@@ -316,16 +316,47 @@ test('[2026-11-28 回归] --seal 空白人名/非法字符拒绝', () => {
 
 // ── 全量跑：本仓当前状态 ────────────────────────────────────
 
-test('全量跑：无 FAIL（UNDECIDED 允许），且每项都声明了「怎么变可判」', () => {
-  const r = spawnSync('node', [path.join(REPO, 'scripts', 'charter-lint.js'), '--json'], {
-    encoding: 'utf8', timeout: 30000,
-  });
-  const out = JSON.parse(r.stdout);
-  assert.strictEqual(out.fail, 0, `不应有 FAIL：${JSON.stringify(out.results.filter((x) => x.state === 'FAIL'))}`);
-  for (const x of out.results) {
-    if (x.state !== 'PASS') assert.ok(x.fix, `${x.clause} 未说明怎么变可判`);
+// [2026-12-03 修 · 评审 B-5] 原断言直接跑真仓并断言「无 FAIL」，
+//   而 14.13 是墙钟判据（账本超期必然 FAIL）→ 自 11-16 起 npm test 永久红。
+//   红卡常态化后，「红」不再传递信息，真实回归会被淹没（正是 14.1 自己批评的形态）。
+//   改成夹具化：把真仓的 CHARTER/specs 复制到临时仓、账本设为「刚核验成功」，
+//   单测只回答「判据逻辑是否都通过」，生产状态的红由 CI 报告。
+test('全量跑（夹具仓）：无 FAIL（UNDECIDED 允许），且每项都声明了「怎么变可判」', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-full-'));
+  const copy = (rel) => {
+    const src = path.join(REPO, rel);
+    const dst = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    if (fs.statSync(src).isDirectory()) {
+      fs.mkdirSync(dst, { recursive: true });
+      for (const n of fs.readdirSync(src)) {
+        const sp = path.join(src, n);
+        const dp = path.join(dst, n);
+        if (fs.statSync(sp).isDirectory()) { fs.mkdirSync(dp, { recursive: true }); }
+        else fs.copyFileSync(sp, dp);
+      }
+    } else fs.copyFileSync(src, dst);
+  };
+  for (const rel of ['CHARTER.md', 'VERSION', 'package.json', 'README.md', 'scripts', 'test', 'specs', 'case-studies', 'documents']) {
+    try { copy(rel); } catch { /* 可选目录 */ }
   }
-  assert.ok(out.results.length >= 13, `应有 13 项判据，实际 ${out.results.length}`);
+  // 账本设为「刚刚核验过」，把墙钟从这条断言里摘出去
+  fs.writeFileSync(path.join(dir, 'specs', 'verification-ledger.json'), JSON.stringify({
+    _comment: 'fixture', cadence_days: 7, last_success_at: new Date().toISOString(), history: [],
+  }, null, 2));
+
+  LINT.setRoot(dir);
+  let results;
+  try {
+    results = LINT.CHECKS.map(([, fn]) => fn());
+  } finally {
+    LINT.setRoot(REPO);
+  }
+  const sum = LINT.summarize(results);
+  assert.strictEqual(sum.fail, 0, `不应有 FAIL：${JSON.stringify(results.filter((x) => x.state === 'FAIL'))}`);
+  for (const x of results) if (x.state !== 'PASS') assert.ok(x.fix, `${x.clause} 未说明怎么变可判`);
+  assert.ok(results.length >= 14, `应有 14 项判据，实际 ${results.length}`);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('每项判据都指向真实的宪章条款（不能自造条款号）', () => {
@@ -336,4 +367,95 @@ test('每项判据都指向真实的宪章条款（不能自造条款号）', ()
     const target = id === '14.12' ? '14.12' : id;
     assert.ok(clauses.includes(target), `判据 ${id} 对应的条款 ${target} 不在 CHARTER.md 里`);
   }
+});
+
+// ── [2026-12-03 · 评审 B-2 / B-3 / B-7] 新增门禁的回归 ──────────
+
+test('🛡️ B-3：approvals 里没有 host_human → seal 拒绝（原 bootstrap 放行 = 名单空即最宽松白名单）', () => {
+  const dir = tmpRepo({
+    'CHARTER.md': fs.readFileSync(path.join(REPO, 'CHARTER.md'), 'utf8'),
+    'specs/approvals.json': { approvals: [{ id: 'x', approver_type: 'auto', who: '某程序' }] },
+    'specs/protected-segments.json': { segments: [{ id: 'c', path: 'CHARTER.md', class: 'C2' }] },
+  });
+  LINT.setRoot(dir);
+  let code;
+  try { code = LINT.seal('某程序'); } finally { LINT.setRoot(REPO); }
+  assert.strictEqual(code, 2, '名单为空必须拒绝封锚');
+  assert.ok(!fs.existsSync(path.join(dir, 'specs', 'anchors.json')), '拒绝时不得写出锚文件');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('🛡️ B-3：新建 human-approvers.json 自报名字不再能骗过 seal', () => {
+  const dir = tmpRepo({
+    'CHARTER.md': fs.readFileSync(path.join(REPO, 'CHARTER.md'), 'utf8'),
+    'specs/approvals.json': { approvals: [{ id: 'x', approver_type: 'host_human', who: '一澜' }] },
+    'specs/human-approvers.json': { names: ['自动程序-α'] },
+    'specs/protected-segments.json': { segments: [{ id: 'c', path: 'CHARTER.md', class: 'C2' }] },
+  });
+  LINT.setRoot(dir);
+  let code;
+  try { code = LINT.seal('自动程序-α'); } finally { LINT.setRoot(REPO); }
+  assert.strictEqual(code, 2, '名单外的名字必须被拒——human-approvers.json 已不是权威源');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('🛡️ B-2：受保护段与现锚不符时，--seal 默认拒绝（先红后锚不允许无痕发生）', () => {
+  const dir = tmpRepo({
+    'CHARTER.md': '### 14.1 组件分级（保护对象 = 声明段落 + 指纹）\n内容已被人改过\n',
+    'specs/approvals.json': { approvals: [{ id: 'x', approver_type: 'host_human', who: '一澜' }] },
+    'specs/protected-segments.json': {
+      segments: [{ id: 'charter-14.1', path: 'CHARTER.md', class: 'C2', start: '### 14.1 组件分级（保护对象 = 声明段落 + 指纹）' }],
+    },
+    'specs/anchors.json': { segments: { 'charter-14.1': 'deadbeef' }, files: {} },
+  });
+  LINT.setRoot(dir);
+  let code, noDriftErr;
+  try {
+    const origErr = console.error;
+    noDriftErr = '';
+    console.error = (m) => { noDriftErr += String(m) + '\n'; };
+    try { code = LINT.seal('一澜'); } finally { console.error = origErr; }
+  } finally { LINT.setRoot(REPO); }
+  assert.strictEqual(code, 1, '14.1 不符时必须 exit 1');
+  assert.match(String(noDriftErr), /14\.1/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('✅ B-2：人类批准的变更走 --accept-drift --reason → 锚更新且差异快照落盘', () => {
+  const dir = tmpRepo({
+    'CHARTER.md': '### 14.1 组件分级（保护对象 = 声明段落 + 指纹）\n新内容\n',
+    'specs/approvals.json': { approvals: [{ id: 'x', class: 'C2', approver_type: 'host_human', who: '一澜', when: '2026-12-03T00:00:00.000Z', diff: 'diff --git a/CHARTER.md' }] },
+    'specs/protected-segments.json': {
+      segments: [{ id: 'charter-14.1', path: 'CHARTER.md', class: 'C2', start: '### 14.1 组件分级（保护对象 = 声明段落 + 指纹）' }],
+    },
+    'specs/anchors.json': { segments: { 'charter-14.1': 'deadbeef' }, files: {} },
+  });
+  LINT.setRoot(dir);
+  let code;
+  try { code = LINT.seal('一澜', { acceptDrift: true, reason: '测试：人类批准的条款变更' }); } finally { LINT.setRoot(REPO); }
+  assert.strictEqual(code, 0, '显式接受漂移后应允许封锚');
+  const a = JSON.parse(fs.readFileSync(path.join(dir, 'specs', 'anchors.json'), 'utf8'));
+  assert.notStrictEqual(a.segments['charter-14.1'], 'deadbeef', '锚应被更新');
+  const diffs = fs.readdirSync(path.join(dir, 'specs', 'seal-diffs'));
+  assert.ok(diffs.length >= 1, '必须留下差异快照');
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, 'specs', 'seal-diffs', diffs[0]), 'utf8'));
+  assert.match(rec.accepted_drift.reason, /人类批准/);
+  assert.ok(rec.changed.some((c) => c.id === 'charter-14.1' && c.before === 'deadbeef'), '快照要记新旧指纹');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('🛡️ B-7：--only 14.1 只跑 1 项（原来前缀匹配会连带 14.10–14.15）', () => {
+  const r = spawnSync('node', [path.join(REPO, 'scripts', 'charter-lint.js'), '--only', '14.1', '--json'], {
+    encoding: 'utf8', timeout: 30000,
+  });
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.total, 1, `应只跑 1 项，实际 ${out.total}：${out.results.map((x) => x.id).join(',')}`);
+  assert.strictEqual(out.results[0].id, '14.1');
+});
+
+test('B-7：--help 输出用法并 exit 0（原来会落入全量跑并 exit 1）', () => {
+  const r = spawnSync('node', [path.join(REPO, 'scripts', 'charter-lint.js'), '--help'], { encoding: 'utf8', timeout: 20000 });
+  assert.strictEqual(r.status, 0);
+  assert.match(r.stdout, /用法/);
+  assert.match(r.stdout, /--accept-drift/);
 });

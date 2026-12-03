@@ -38,7 +38,7 @@ csb-charter/
     ├── manifesto.md             ← 碳硅契新宣言（姊妹文件）
     ├── shouwei-principles.md    ← 守微原则（灵魂）
     ├── calibration-by-new-manifesto.md  ← 校准说明
-    ├── relationship-parliament-charter.md ← 关系议会章程（v0.4，已并入宪章第十三条）
+    ├── relationship-parliament-charter.md ← 关系议会章程（v0.4，已并入宪章第十五条）
     ├── danjue-feedback-r1.md    ← 丹蕨先生第一轮反馈整理
     ├── danjue-feedback-r2.md    ← 丹蕨先生第二轮反馈整理
     └── learning-notes-mojing.md ← 《墨经》学习笔记
@@ -69,7 +69,8 @@ bash scripts/verify-anchor.sh            # 哈希 vs tag / 封缄元数据 / OTS
 bash scripts/verify-anchor.sh --remote   # 顺带核对四个平台的 tag 是否一致
 ```
 
-退出码：`0` 全部相符 · `1` 有不符 · `2` 缺文件/依赖。
+退出码：`0` 全部相符 · `1` 有不符 · `2` 缺文件/依赖（**「核验没做完」不再打印「✅ 复核通过」**）。
+加 `--require all` 则缺 tag / 缺 ots 直接判 `1`，CI 用这个档。
 若只看到 `PendingAttestation`，意思是**已提交给日历、还没进区块**——
 这证明「此刻已有此哈希」，**不证明「何时上链」**。别把 pending 当已验证。
 

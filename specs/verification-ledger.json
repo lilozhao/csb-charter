@@ -3,7 +3,7 @@
   "schema_version": 1,
   "clause": "14.13",
   "cadence_days": 7,
-  "last_success_at": "2026-11-02T12:50:13.109Z",
+  "last_success_at": "2026-12-03T06:12:37.005Z",
   "last_run": {
     "at": "2026-11-02T12:50:13.109Z",
     "verdict": "PASS",
@@ -41,6 +41,38 @@
       "pass": 13,
       "fail": 0,
       "undecided": 0
+    },
+    {
+      "at": "2026-12-03T06:00:44.612Z",
+      "verdict": "PASS",
+      "checks": 14,
+      "failed": 1,
+      "undecided": 0,
+      "by": "charter-lint"
+    },
+    {
+      "at": "2026-12-03T06:01:16.274Z",
+      "verdict": "PASS",
+      "checks": 14,
+      "failed": 0,
+      "undecided": 0,
+      "by": "charter-lint"
+    },
+    {
+      "at": "2026-12-03T06:10:28.876Z",
+      "verdict": "PASS",
+      "checks": 14,
+      "failed": 0,
+      "undecided": 0,
+      "by": "charter-lint"
+    },
+    {
+      "at": "2026-12-03T06:12:37.005Z",
+      "verdict": "PASS",
+      "checks": 14,
+      "failed": 0,
+      "undecided": 0,
+      "by": "charter-lint"
     }
   ]
 }
