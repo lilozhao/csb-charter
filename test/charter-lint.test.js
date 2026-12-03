@@ -369,6 +369,172 @@ test('每项判据都指向真实的宪章条款（不能自造条款号）', ()
   }
 });
 
+// ── 14.13.1 记账：账本不可自改，记账者挪到本机之外 ──────────────
+//
+// 要锁住的是三条容易假绿的：
+//   ① 没有外部锚 → 必须拒绝写账本（本机时钟不算证据）
+//   ② 只在本机存在的 commit → 必须拒绝（锚不在本机之外，等于没有锚）
+//   ③ 实质判据没过 → 不得推进 last_success_at（否则「成功」是自己发给自己）
+
+function gitRepo(withRemote) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-git-'));
+  const run = (args, cwd = dir) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout;
+  };
+  run(['init', '-q', '-b', 'master']);
+  run(['config', 'user.email', 't@t.local']);
+  run(['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(dir, 'f.txt'), 'x');
+  run(['add', '.']);
+  run(['commit', '-q', '-m', 'c1']);
+  const sha = run(['rev-parse', 'HEAD']).trim();
+  if (withRemote) {
+    const remote = path.join(os.tmpdir(), path.basename(dir) + '-remote.git');
+    spawnSync('git', ['init', '-q', '--bare', remote], { encoding: 'utf8' });
+    run(['remote', 'add', 'origin', remote]);
+    run(['push', '-q', 'origin', 'master']);
+  }
+  return { dir, sha };
+}
+
+test('14.13.1：--record 无外部锚 → 拒绝记账（exit 2），账本一字不改', () => {
+  const ledgerPath = path.join(REPO, LINT.LEDGER_REL);
+  const before = fs.readFileSync(ledgerPath, 'utf8');
+  const r = spawnSync('node', [path.join(REPO, 'scripts', 'charter-lint.js'), '--record'], {
+    encoding: 'utf8', timeout: 30000,
+  });
+  assert.strictEqual(r.status, 2, `应 exit 2（拒绝），实际 ${r.status}`);
+  assert.match(r.stderr, /拒绝记账/);
+  assert.match(r.stderr, /记账者挪到本机之外/);
+  assert.strictEqual(fs.readFileSync(ledgerPath, 'utf8'), before, '拒绝记账时账本必须一字不改');
+});
+
+test('14.13.1：--record 锚不是合法 commit → 拒绝记账，账本一字不改', () => {
+  const ledgerPath = path.join(REPO, LINT.LEDGER_REL);
+  const before = fs.readFileSync(ledgerPath, 'utf8');
+  const r = spawnSync('node', [path.join(REPO, 'scripts', 'charter-lint.js'), '--record', '--anchor', 'git:deadbeef'], {
+    encoding: 'utf8', timeout: 30000,
+  });
+  assert.strictEqual(r.status, 2, `应 exit 2（拒绝），实际 ${r.status}`);
+  assert.match(r.stderr, /找不到 commit/);
+  assert.strictEqual(fs.readFileSync(ledgerPath, 'utf8'), before, '拒绝记账时账本必须一字不改');
+});
+
+test('14.13.1：锚只在本机（没推到任何远端分支）→ 拒绝记账', () => {
+  const { dir, sha } = gitRepo(false);
+  LINT.setRoot(dir);
+  const res = LINT.validateAnchor(`git:${sha}`, 'charter-verify:whatever');
+  LINT.setRoot(REPO);
+  assert.strictEqual(res.ok, false, '只在本机的 commit 不该算「在本机之外的锚」');
+  assert.match(res.reason, /远端分支/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.13.1：锚推到远端后 → 接受，时刻取自 commit（不是本机时钟）', () => {
+  const { dir, sha } = gitRepo(true);
+  LINT.setRoot(dir);
+  const res = LINT.validateAnchor(`git:${sha}`, 'charter-verify:whatever');
+  LINT.setRoot(REPO);
+  assert.strictEqual(res.ok, true, `应接受，实际：${res.reason}`);
+  assert.strictEqual(res.type, 'git');
+  assert.ok(Number.isFinite(Date.parse(res.at)), '锚时刻必须是可解析时间');
+  assert.ok(res.at.includes('+') || res.at.endsWith('Z'), 'commit 时刻应带时区，不能是无时区裸时间');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.13.1：无锚 / 未知锚类型 / 非法帖 id → 拒绝', () => {
+  const noAnchor = LINT.validateAnchor(null, 'd');
+  assert.strictEqual(noAnchor.ok, false);
+  assert.match(noAnchor.reason, /必须带 --anchor/);
+  const badType = LINT.validateAnchor('smoke:123', 'd');
+  assert.strictEqual(badType.ok, false);
+  assert.match(badType.reason, /未知锚类型/);
+  const badShape = LINT.validateAnchor('smoke-signal:123', 'd');
+  assert.strictEqual(badShape.ok, false);
+  assert.match(badShape.reason, /锚格式无法识别/);
+  const badForum = LINT.validateAnchor('forum:abc', 'd');
+  assert.strictEqual(badForum.ok, false, '非数字帖 id 不该通过');
+});
+
+test('14.13.1：实质判据没过 → 不推进 last_success_at（不给自己发成功）', () => {
+  const dir = tmpRepo({
+    'specs/verification-ledger.json': { schema_version: 1, clause: '14.13', cadence_days: 7, last_success_at: '2020-01-01T00:00:00.000Z' },
+  });
+  LINT.setRoot(dir);
+  const sum = {
+    verdict: 'FAIL', pass: 3, fail: 1, undecided: 0,
+    results: [
+      { id: '14.1', state: 'PASS', detail: 'ok' },
+      { id: '14.13', state: 'FAIL', detail: 'stale' },
+      { id: '14.9', state: 'FAIL', detail: 'substantive broken' },
+    ],
+  };
+  const out = LINT.recordLedger({
+    anchor: { type: 'git', ref: 'git:abc1234', at: '2026-11-29T00:00:00.000Z', detail: 'test' },
+    digest: 'charter-verify:test',
+    sum,
+    command: 'test',
+  });
+  LINT.setRoot(REPO);
+  assert.strictEqual(out.advanced, false, '实质判据有 FAIL 时不得推进');
+  assert.strictEqual(out.wrote.last_success_at, '2020-01-01T00:00:00.000Z', 'last_success_at 必须原样不动');
+  assert.strictEqual(out.wrote.last_run.substantive_verdict, 'FAIL');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.13.1：实质判据全过 → 推进 last_success_at，外部时刻入库', () => {
+  const dir = tmpRepo({
+    'specs/verification-ledger.json': { schema_version: 1, clause: '14.13', cadence_days: 7, last_success_at: '2020-01-01T00:00:00.000Z' },
+  });
+  LINT.setRoot(dir);
+  const sum = {
+    verdict: 'PASS', pass: 4, fail: 0, undecided: 0,
+    results: [
+      { id: '14.1', state: 'PASS', detail: 'ok' },
+      { id: '14.13', state: 'PASS', detail: 'ok' },
+      { id: '14.9', state: 'PASS', detail: 'ok' },
+    ],
+  };
+  const out = LINT.recordLedger({
+    anchor: { type: 'forum', ref: 'forum:123456', at: '2026-11-29T01:02:03.000Z', detail: 'test' },
+    digest: 'charter-verify:test',
+    sum,
+    command: 'test',
+  });
+  LINT.setRoot(REPO);
+  assert.strictEqual(out.advanced, true);
+  assert.strictEqual(out.wrote.last_success_at, '2026-11-29T01:02:03.000Z', '时刻必须取外部锚的，不是本机时钟');
+  assert.strictEqual(out.wrote.last_run.anchor.type, 'forum');
+  assert.strictEqual(out.wrote.history.length, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('14.13 闭环：过期 → 记账后自动转 PASS（节拍是能自愈的）', () => {
+  const stale = '2020-01-01T00:00:00.000Z';
+  const dir = tmpRepo({ 'specs/verification-ledger.json': { cadence_days: 7, last_success_at: stale } });
+  LINT.setRoot(dir);
+  const before = LINT.check_14_13();
+  const now = '2026-11-29T00:00:00.000Z';
+  const projected = { cadence_days: 7, last_success_at: now, last_run: { at: now } };
+  const after = LINT.check_14_13(projected);
+  LINT.setRoot(REPO);
+  assert.strictEqual(before.state, 'FAIL', '过期账本必须 FAIL');
+  assert.strictEqual(after.state, 'PASS', '记账后（外部锚时刻）必须 PASS');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('核验摘要：同一状态两次算出来一样；判据结论变了摘要必须变（外部锚据此绑定这一次核验）', () => {
+  const mk = (state) => [{ id: '14.1', state, detail: 'd' }, { id: '14.13', state: 'PASS', detail: 'x' }];
+  const d1 = LINT.runDigest(mk('PASS'));
+  const d2 = LINT.runDigest(mk('PASS'));
+  const d3 = LINT.runDigest(mk('FAIL'));
+  assert.strictEqual(d1, d2, '同样输入必须算出同样摘要');
+  assert.notStrictEqual(d1, d3, '结论变了摘要必须变');
+  assert.match(d1, /^charter-verify:[0-9a-f]{64}$/);
+});
+
 // ── [2026-12-03 · 评审 B-2 / B-3 / B-7] 新增门禁的回归 ──────────
 
 test('🛡️ B-3：approvals 里没有 host_human → seal 拒绝（原 bootstrap 放行 = 名单空即最宽松白名单）', () => {

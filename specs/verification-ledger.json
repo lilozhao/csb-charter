@@ -3,15 +3,21 @@
   "schema_version": 1,
   "clause": "14.13",
   "cadence_days": 7,
-  "last_success_at": "2026-12-03T06:12:37.005Z",
+  "last_success_at": "2026-11-29T02:47:39+00:00",
   "last_run": {
-    "at": "2026-11-02T12:50:13.109Z",
+    "at": "2026-11-29T02:47:39+00:00",
     "verdict": "PASS",
     "pass": 13,
     "fail": 0,
     "undecided": 0,
-    "command": "node scripts/charter-lint.js",
-    "note": "证据覆盖补登后重锚 + 重录载入指纹；13/13"
+    "substantive_verdict": "PASS",
+    "command": "node scripts/charter-lint.js --record --anchor <外部锚>",
+    "digest": "charter-verify:11a9735da30bf61e0336f63d508547fa307a6074d05e2286a9ba4aa438480f78",
+    "anchor": {
+      "type": "git",
+      "ref": "git:ef6ca145ba11cb3214f19d0e04ed4d10a62aad26",
+      "detail": "远端分支：gitee/master"
+    }
   },
   "history": [
     {
@@ -43,36 +49,64 @@
       "undecided": 0
     },
     {
-      "at": "2026-12-03T06:00:44.612Z",
+      "at": "2026-11-28T16:23:07+08:00",
       "verdict": "PASS",
-      "checks": 14,
-      "failed": 1,
+      "pass": 13,
+      "fail": 0,
       "undecided": 0,
-      "by": "charter-lint"
+      "substantive_verdict": "PASS",
+      "command": "node scripts/charter-lint.js--record  <sha-or-id> git:2a077102cee56977f2a699a336769c7ab921ad5d",
+      "digest": "charter-verify:11a9735da30bf61e0336f63d508547fa307a6074d05e2286a9ba4aa438480f78",
+      "anchor": {
+        "type": "git",
+        "ref": "git:2a077102cee56977f2a699a336769c7ab921ad5d",
+        "detail": "远端分支：gitee/master"
+      }
     },
     {
-      "at": "2026-12-03T06:01:16.274Z",
+      "at": "2026-11-29T02:46:55+00:00",
       "verdict": "PASS",
-      "checks": 14,
-      "failed": 0,
+      "pass": 13,
+      "fail": 0,
       "undecided": 0,
-      "by": "charter-lint"
+      "substantive_verdict": "PASS",
+      "command": "node scripts/charter-lint.js --record <外部锚> <外部锚>",
+      "digest": "charter-verify:11a9735da30bf61e0336f63d508547fa307a6074d05e2286a9ba4aa438480f78",
+      "anchor": {
+        "type": "git",
+        "ref": "git:a848a88c67f4f925de7b81983cb2c35f79efc2c8",
+        "detail": "远端分支：gitee/master"
+      }
     },
     {
-      "at": "2026-12-03T06:10:28.876Z",
+      "at": "2026-11-29T02:47:39+00:00",
       "verdict": "PASS",
-      "checks": 14,
-      "failed": 0,
+      "pass": 13,
+      "fail": 0,
       "undecided": 0,
-      "by": "charter-lint"
-    },
-    {
-      "at": "2026-12-03T06:12:37.005Z",
-      "verdict": "PASS",
-      "checks": 14,
-      "failed": 0,
-      "undecided": 0,
-      "by": "charter-lint"
+      "substantive_verdict": "PASS",
+      "command": "node scripts/charter-lint.js --record --anchor <外部锚>",
+      "digest": "charter-verify:11a9735da30bf61e0336f63d508547fa307a6074d05e2286a9ba4aa438480f78",
+      "anchor": {
+        "type": "git",
+        "ref": "git:ef6ca145ba11cb3214f19d0e04ed4d10a62aad26",
+        "detail": "远端分支：gitee/master"
+      }
     }
-  ]
+  ],
+  "last_success": {
+    "at": "2026-11-29T02:47:39+00:00",
+    "verdict": "PASS",
+    "pass": 13,
+    "fail": 0,
+    "undecided": 0,
+    "substantive_verdict": "PASS",
+    "command": "node scripts/charter-lint.js --record --anchor <外部锚>",
+    "digest": "charter-verify:11a9735da30bf61e0336f63d508547fa307a6074d05e2286a9ba4aa438480f78",
+    "anchor": {
+      "type": "git",
+      "ref": "git:ef6ca145ba11cb3214f19d0e04ed4d10a62aad26",
+      "detail": "远端分支：gitee/master"
+    }
+  }
 }

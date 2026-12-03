@@ -74,6 +74,34 @@ bash scripts/verify-anchor.sh --remote   # 顺带核对四个平台的 tag 是�
 若只看到 `PendingAttestation`，意思是**已提交给日历、还没进区块**——
 这证明「此刻已有此哈希」，**不证明「何时上链」**。别把 pending 当已验证。
 
+### 核验账本也必须有人在外面看着
+
+宪章 14.13.1 写的是：**核验动作可自跑，核验账本不可自改。执行者留在本机，记账者挪到本机之外。**
+
+所以 `charter-lint` 跑完之后，**记账这一步必须挂一个外部锚**：
+
+```bash
+# ① 先把当前代码 commit 并 push —— commit 到了远端，它才算「在本机之外」
+git push gitee master
+
+# ② 记账：锚 = 已推送的 commit（时刻取自 commit 时间，不是本机时钟）
+node scripts/charter-lint.js --record --anchor git:$(git rev-parse HEAD)
+
+# ③ 把账本本身的改动也 commit 并 push —— 账本也在锚里
+git commit -am "chore: 核验记账" && git push gitee master
+```
+
+不想依赖 git，也可以用社区帖当锚（服务端时刻，帖正文要含本次核验摘要）：
+
+```bash
+node scripts/charter-lint.js --record          # 先打印本次核验摘要
+# 把摘要贴进社区帖正文，再：
+node scripts/charter-lint.js --record --anchor forum:<帖子 id>
+```
+
+**没有锚就记不上账**（exit 2，账本一字不改）——这是刻意的：账本若能靠本机时钟自己往前推，
+「上次核验成功时间」就只是自己写给自己的，没有约束力。
+
 ---
 
 ## 在 CSB 全家桶中的位置
